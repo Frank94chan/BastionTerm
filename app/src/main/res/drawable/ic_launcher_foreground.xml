@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- BastionTerm 几何盾牌主体 (Safe zone 66dp inset within 108dp) -->
+    <path
+        android:fillColor="#0F1C36"
+        android:pathData="M54,24L75,31L75,51C75,64 66,74 54,81C42,74 33,64 33,51L33,31Z"
+        android:strokeWidth="2.8"
+        android:strokeColor="#38BDF8"
+        android:strokeLineJoin="round" />
+    <!-- 盾牌内缘高光护壁 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28.5L70.5,34.2L70.5,50.5C70.5,61 63.5,69.5 54,75.5C44.5,69.5 37.5,61 37.5,50.5L37.5,34.2Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#818CF8"
+        android:strokeLineJoin="round" />
+    <!-- 终端提示符 > -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44,46L52,52.5L44,59"
+        android:strokeWidth="3.6"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- 光标下划线 _ -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M55,59L64,59"
+        android:strokeWidth="3.6"
+        android:strokeColor="#A78BFA"
+        android:strokeLineCap="round" />
+</vector>

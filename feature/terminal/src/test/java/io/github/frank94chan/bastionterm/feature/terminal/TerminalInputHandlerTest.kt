@@ -1,0 +1,130 @@
+package io.github.frank94chan.bastionterm.feature.terminal
+
+import android.view.KeyEvent
+import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalInputHandler
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TerminalInputHandlerTest {
+
+    private fun createHarness(
+        ctrlInitially: Boolean = false,
+        altInitially: Boolean = false
+    ): Harness {
+        return Harness(ctrlInitially, altInitially)
+    }
+
+    private class Harness(
+        var ctrlActive: Boolean,
+        var altActive: Boolean
+    ) {
+        val sent = mutableListOf<String>()
+        var beforeSendCount = 0
+
+        val handler = TerminalInputHandler(
+            sendRaw = { sent.add(it) },
+            getBackspaceSequence = { "\u007F" },
+            getArrowSequence = { code ->
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_UP -> "\u001B[A"
+                    KeyEvent.KEYCODE_DPAD_DOWN -> "\u001B[B"
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001B[C"
+                    KeyEvent.KEYCODE_DPAD_LEFT -> "\u001B[D"
+                    else -> null
+                }
+            },
+            isCtrlActive = { ctrlActive },
+            isAltActive = { altActive },
+            onModifiersConsumed = {
+                ctrlActive = false
+                altActive = false
+            },
+            onBeforeSend = { beforeSendCount++ }
+        )
+    }
+
+    @Test
+    fun `setComposingText followed by commitText does not duplicate characters`() {
+        val h = createHarness()
+
+        val composeRes = h.handler.handleSetComposingText("w")
+        assertEquals(TerminalInputHandler.ActionResult.DelegateToEditable, composeRes)
+        assertTrue(h.sent.isEmpty())
+
+        assertTrue(h.handler.handleCommitText("w"))
+        assertEquals(listOf("w"), h.sent)
+        assertEquals(1, h.beforeSendCount)
+    }
+
+    @Test
+    fun `chinese ime mode delegates composing text and flushes before enter or tab`() {
+        val h = createHarness()
+        var pendingComposing = "ls"
+
+        val composeRes = h.handler.handleSetComposingText("ls")
+        assertEquals(TerminalInputHandler.ActionResult.DelegateToEditable, composeRes)
+        assertTrue(h.sent.isEmpty())
+
+        val enterRes = h.handler.handleKeyDown(
+            keyCode = KeyEvent.KEYCODE_ENTER,
+            unicodeChar = '\n'.code,
+            isCtrlPressed = false,
+            hasComposing = true,
+            flushComposing = {
+                if (pendingComposing.isNotEmpty()) {
+                    h.handler.sendWithModifiers(pendingComposing)
+                    pendingComposing = ""
+                }
+            }
+        )
+
+        assertEquals(TerminalInputHandler.ActionResult.Handled, enterRes)
+        assertEquals(listOf("ls", "\r"), h.sent)
+    }
+
+    @Test
+    fun `del key delegates to editable during composing and sends backspace when empty`() {
+        val h = createHarness()
+
+        val duringCompose = h.handler.handleKeyDown(
+            keyCode = KeyEvent.KEYCODE_DEL,
+            unicodeChar = 0,
+            isCtrlPressed = false,
+            hasComposing = true,
+            flushComposing = {}
+        )
+        assertEquals(TerminalInputHandler.ActionResult.DelegateToEditable, duringCompose)
+        assertTrue(h.sent.isEmpty())
+
+        val afterClear = h.handler.handleKeyDown(
+            keyCode = KeyEvent.KEYCODE_DEL,
+            unicodeChar = 0,
+            isCtrlPressed = false,
+            hasComposing = false,
+            flushComposing = {}
+        )
+        assertEquals(TerminalInputHandler.ActionResult.Handled, afterClear)
+        assertEquals(listOf("\u007F"), h.sent)
+    }
+
+    @Test
+    fun `ctrl modifier applies immediately even in composing mode and resets modifier state`() {
+        val h = createHarness(ctrlInitially = true)
+
+        val res = h.handler.handleSetComposingText("c")
+        assertEquals(TerminalInputHandler.ActionResult.Handled, res)
+        assertEquals(listOf("\u0003"), h.sent)
+        assertFalse(h.ctrlActive)
+    }
+
+    @Test
+    fun `deleteSurroundingText batches multi-character deletes into one write`() {
+        val h = createHarness()
+
+        val res = h.handler.handleDeleteSurroundingText(beforeLength = 3, hasComposing = false)
+        assertEquals(TerminalInputHandler.ActionResult.Handled, res)
+        assertEquals(listOf("\u007F\u007F\u007F"), h.sent)
+    }
+}

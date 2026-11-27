@@ -1,0 +1,28 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for BastionTerm
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: 描述你希望解决的运维场景或痛点
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: 期望的交互方式、协议支持或功能设计
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: 是否考虑过其他替代方案或现有限制
+    validations:
+      required: false

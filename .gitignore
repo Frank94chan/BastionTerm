@@ -1,0 +1,127 @@
+# ====================================================================
+# Android & Gradle Build Artifacts & Caches
+# ====================================================================
+.gradle/
+build/
+**/build/
+bin/
+out/
+
+# Kotlin compiler & daemon logs
+.kotlin/
+kotlin-js-store/
+
+# Local configuration & environment
+local.properties
+.bundle
+gradle-app.setting
+
+# ====================================================================
+# Android Studio / IntelliJ IDEA / Editors
+# ====================================================================
+.idea/
+*.iml
+*.iws
+*.ipr
+.shelf/
+.cxx/
+.externalNativeBuild/
+captures/
+.navigation/
+
+# Visual Studio Code
+.vscode/
+*.code-workspace
+
+# Eclipse
+.project
+.classpath
+.settings/
+.factorypath
+.apt_generated/
+
+# ====================================================================
+# Compiled Packages, Binaries & Packaging
+# ====================================================================
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.pyc
+*.pyo
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.pdf
+
+# Ignore all JAR/AAR files except Gradle Wrapper JAR
+*.jar
+*.aar
+!gradle/wrapper/gradle-wrapper.jar
+
+# ====================================================================
+# Keystores, Secrets & Credentials
+# ====================================================================
+keystore/
+*.keystore
+*.jks
+*.p12
+*.key
+*.pem
+secrets.properties
+signing.properties
+keystore.properties
+release-signing.properties
+google-services.json
+vaults/
+
+# ====================================================================
+# Profiling, Core Dumps & Log Files
+# ====================================================================
+*.hprof
+*.log
+*.stackdump
+*.crash
+lint/
+reports/
+
+# ====================================================================
+# OS & File System Metadata
+# ====================================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Temporary / Backup files
+*~
+*.swp
+*.swo
+*.bak
+*.tmp
+
+# ====================================================================
+# Markdown & Documentation (Permit root docs, scripts, and .github)
+# ====================================================================
+*.md
+**/*.md
+!README.md
+!readme.md
+!USER_MANUAL.md
+!THIRD_PARTY_NOTICES.md
+!AGENTS.md
+!agents.md
+!Project_Development_Plan.md
+!scripts/*.md
+!.github/*.md
+!.github/**/*.md
+
+# AI Codebase Review Export Artifacts
+AI_CODEBASE_REVIEW_EXPORT.*

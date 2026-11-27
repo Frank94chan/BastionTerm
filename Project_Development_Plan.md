@@ -1,0 +1,212 @@
+# BastionTerm（全功能多协议终端与运维工作站）架构设计与演进指导书
+
+> **项目名称**：BastionTerm (`io.github.frank94chan.bastionterm`)  
+> **核心规范**：Java 25 | Gradle 9.9.2 | Android 16 (API Level 36) | Material 3 (Compose) | Clean Architecture + Hilt 2.60.1 UDF  
+> **版本准则**：“提交即定型，构建即印鉴” (Commit Before Build)  
+> **开源协议**：GNU GPL v3.0  
+> **最后修订**：2026 年 11 月
+
+---
+
+## 1. 项目定位与技术规范
+
+### 1.1 项目定位与核心目标
+本项目旨在打造移动端旗舰级、高扩展、军工级安全与高稳定性的系统管理与终端运维套件。针对移动设备网络切换频繁、后台易被 OEM 杀进程、小屏编辑命令困难、大文本输出卡顿及长耗时会话易误触断开等痛点，提供系统级底层技术方案。
+
+---
+
+### 1.2 编译与运行环境配置
+
+| 参数项 | 目标版本 / 规范 | 详细说明 |
+| :--- | :--- | :--- |
+| **JDK 版本** | **Java 25** | AGP 9.5.2 + Kotlin 2.4.21 + KSP 2.3.12 + Gradle 9.9.2，全模块统一 `jvmTarget = "25"` |
+| **构建工具** | **Gradle 9.9.2 + Hilt 2.60.1** | 启用 Configuration Cache、Hilt `@HiltAndroidApp` 注入、`-PsplitAbi=true` ABI 拆分与 Release 签名校验门禁 |
+| **最低系统要求** | **Android 16 (API Level 36)** | 独占适配 Android 16 平台基准能力 |
+| **目标/编译版本** | **TargetSdk 36 / CompileSdk 37 (`minor = 1`)** | 运行时对齐 Android 16，编译平台基于 `android-37.1` 适配 Compose UI 1.13 |
+| **UI 开发框架** | **Jetpack Compose (Material 3)** | Material 3 规范与 `:core:designsystem` (三态主题 / 动态壁纸取色 / AMOLED 纯黑 / 对比度护栏) |
+| **架构模式** | **Clean Architecture + Hilt @HiltViewModel + UDF** | `:core:domain` 纯 JVM 接口/UseCase 与 `:core:data` 实现解耦、单向数据流（UDF）、Coroutines + Flow |
+| **密码学底座** | **SQLCipher 4.20.0 + BouncyCastle 1.87 + mwiede JSch 2.28.8** | AES-256 全库加密、TOFU HostKey 校验与硬件 Keystore 隔离 |
+
+---
+
+### 1.3 核心依赖版本目录 (`gradle/libs.versions.toml`)
+
+```toml
+[versions]
+agp = "9.5.2"
+kotlin = "2.4.21"
+ksp = "2.3.12"
+jvmTarget = "25"
+minSdk = "36"
+targetSdk = "36"
+compileSdk = "37"
+compileSdkMinor = "1"
+
+# Core Architecture & UI
+composeBom = "2026.11.01"
+room = "2.8.5"
+sqlcipher = "4.20.0"
+sqliteKtx = "2.7.1"
+
+# Security & Crypto
+bouncyCastle = "1.87"
+
+# Protocols & Terminal
+jsch = "2.28.8"
+usbSerial = "3.12.0"
+```
+
+---
+
+## 2. 模块化分层架构与系统拓扑
+
+系统严格遵循 Clean Architecture 架构分层，拆分为 13 个独立 Gradle 子模块：
+
+```mermaid
+graph TD
+    App[":app (@HiltAndroidApp / AppLock / MainActivity / Service)"]
+    FeatTerminal[":feature:terminal (UI / SFTP / PortForward Drawer)"]
+    FeatHosts[":feature:hosts (Assets / Credentials / PortForward Tab)"]
+    CoreDomain[":core:domain (Pure JVM UseCases & Repository Interfaces)"]
+    CoreData[":core:data (Hilt Data Impls & EncryptedDatabaseCoordinator)"]
+    FeatSync[":feature:sync-share (E2EE Vault & SecureCRT)"]
+    CoreDesign[":core:designsystem (M3 Themes / BiometricGateway / Badges)"]
+    CoreTermEmu[":core:terminal-emulator (VT100 Engine)"]
+    CoreNet[":core:network (mwiede/jsch SSH2 / SFTP / PortForward)"]
+    CoreDb[":core:database (Room + SQLCipher)"]
+    CoreSec[":core:security (Keystore / Argon2id)"]
+    CoreComm[":core:common (Dispatchers / MonotonicClock)"]
+    CoreModel[":core:model (Pure Domain Entities)"]
+
+    App --> FeatTerminal
+    App --> FeatHosts
+    App --> CoreData
+    App --> CoreDomain
+    App --> CoreDesign
+    FeatTerminal --> CoreDomain
+    FeatTerminal --> CoreDesign
+    FeatTerminal --> CoreTermEmu
+    FeatTerminal --> CoreNet
+    FeatTerminal --> CoreModel
+    FeatHosts --> CoreDomain
+    FeatHosts --> CoreDesign
+    FeatHosts --> CoreModel
+    CoreData --> CoreDomain
+    CoreData --> CoreDb
+    CoreData --> CoreSec
+    CoreData --> CoreNet
+    CoreData --> FeatSync
+    CoreDomain --> CoreModel
+    FeatSync --> CoreDb
+    FeatSync --> CoreSec
+    CoreDesign --> CoreModel
+    CoreTermEmu --> CoreModel
+    CoreNet --> CoreModel
+    CoreNet --> CoreSec
+    CoreDb --> CoreModel
+    CoreSec --> CoreModel
+    CoreComm --> CoreModel
+```
+
+### 2.1 子模块核心职责
+1. **`:core:model` (纯 Kotlin 领域层)**：定义 Host、Group、Identity、KeyPair、Snippet、PortForwardRule、HighlightRule、Phase3Models、Phase4Models（`SerialConfig`、`TelnetConfig`、`MoshConfig`、`UsbSerialDeviceDescriptor`、`TerminalTransportTelemetry`）等领域实体。**铁律：禁止引入任何 Android SDK 或 DI 依赖**，确保完全解耦。
+2. **`:core:domain` (纯 JVM 业务逻辑层)**：定义 Repository / `SerialPortGateway` 抽象契约、`DomainStates` 与核心业务 UseCase（仅依赖 `:core:model`、`javax.inject` 与协程）。
+3. **`:core:data` (Android Hilt 数据仓储层)**：实现 `:core:domain` 契约，提供 `EncryptedDatabaseCoordinator`（异步 `StateFlow<DatabaseSessionState>`）、`AndroidUsbSerialGateway`（基于 `UsbManager` + `usb-serial-for-android` 与 Android 16 显式 `setPackage` 权限申请/抑锁配对）及 `Settings`、`AppLock`、`VaultSync`、`Font`、`Crypto` 网关。
+4. **`:core:designsystem` (设计系统、字体仓库、大屏断点与 HUD 组件)**：提供 Material 3 基础色盘与扩展语义色、`TerminalColorSchemes`、SAF 共享字体引擎、`BiometricPromptGateway` 契约、三态主题/Material You/AMOLED、WCAG 2.1 AA 对比度护栏、`WindowLayoutMetrics` (`>= 840.dp` 断点) 与单行 `TerminalRttHudPill` / `TerminalTelemetryDetailDialog`。
+5. **`:core:database` (持久化层)**：Room 2.8.5 (Schema v1) 与 SQLCipher 4.20.0 Raw Key。内置 PBKDF2 在线 `PRAGMA rekey` 兼容迁移、Android Keystore 硬件主密钥保护与 `DatabaseRecoveryScreen` 交互式容灾恢复。
+6. **`:core:network` (全协议传输层)**：定义统一 `TerminalTransport` 抽象，集成基于 `mwiede/jsch` 的 SSH2 / SFTP / ProxyJump / PortForward 协议栈、纯 Kotlin Mosh SSP 引擎（`MoshOcbCipher` + `MoshProtoCodec` + UDP 漫游 + `MoshPredictionEngine`）、RFC Telnet/TLS、串口抽象适配器与沙盒 Local Shell。
+7. **`:core:terminal-emulator` (终端仿真引擎)**：有状态 UTF-8 增量解码与 `onDecodedText` 录像透传、`ViewportSnapshotState` 无堆分配视口镜像、CSI/OSC 内存上限防护（含 `38:2::R:G:B` 与完整 VT100 DECCKM/DECTCEM/Bracketed Paste/DSR/RI）、行池与行号版本号追踪。
+8. **`:core:security` (安全与密码学)**：Android Keystore 硬件隔离主密钥、Ed25519/ECDSA/RSA 真实 PBES2 (AES-256-CBC) 口令加密与全格式私钥解码 (`KeyGeneratorHelper`)、Argon2id 密钥派生、内存敏感凭据物理擦除及消费端 R8 规则。
+9. **`:feature:hosts` (资产与凭据业务 `@HiltViewModel`)**：主机管理、面包屑导航、端口转发持久化规则 Tab、批量属性编辑、统一凭据池（含生物识别密码/私钥查看门控）、网络设备登录脚本与宏调度。
+10. **`:feature:terminal` (终端交互业务 `@HiltViewModel`)**：顶栏多会话标签页、防误触二次确认拦截、ExtraKeys 黄金按键、长按划词拖拽手柄、全量富文本编辑器、`SftpFileManagerDialog` 与 `TerminalPortForwardSheet`。
+11. **`:feature:sync-share` (导入与同步业务)**：兼容 XML 会话批量导入（XXE 防御与防碰撞）、`.btvault` 工业级端到端加密保险箱（Header AAD 绑定）。
+12. **`:core:common` (基础设施层)**：底层协程调度器限定符、单调时钟 `MonotonicClock`、通用扩展函数与工具类。
+13. **`:app` (装配、隐私锁与保活层)**：`@HiltAndroidApp` 入口、`FragmentActivity` 生物识别锁与 `AppLockOverlay` (`FLAG_SECURE`)、`specialUse` 前台服务双锁保活、系统低内存杀死 START_STICKY 恢复容灾。
+
+---
+
+## 3. 五大维度核心重构成果与技术规范
+
+经过专项深度审查与系统重构，工程已攻克 30 余项高危及中危系统缺陷，建立了高可靠的技术标准：
+
+### 3.1 维度一：SSH 协议栈与底层安全
+- **mwiede JSch 2.28.8 与 CVE-2026-86231 修补**：引入官方已修补证书吊销 RCE 漏洞的 JSch 2.28.8 版本，强化底层协议栈安全性。
+- **KnownHosts 交互式 SHA-256 核验与严格防 MITM 阻断**：基于 `HostKeyRepository.check()` 状态码捕获与挂起式 `HostKeyVerificationDialog`，首次连接清晰核对 SHA-256/MD5 指纹再由用户显式信任写入 `known_hosts`（TOFU）；一旦检测到公钥变更（`CHANGED`）直接强阻断直连并在对比窗展示旧/新指纹告警，彻底防御中间人攻击；多跳 `JumpHost` 链自动传参并绑定目标 `HostKeyAlias`。
+- **实例级算法白名单隔离**：废弃 `JSch.setConfig` 全局静态修改，在每个 `Session` 独立注入加密算法白名单；默认仅启用现代 Curve25519/AEAD/SHA-2，按需在主机级别配置 `legacyAlgorithmsEnabled` 向下兼容老旧 SHA-1/CBC 设备。
+- **全内存私钥编解码与口令保护**：支持 PKCS#1、PKCS#8（含 AES-256-CBC 加密）与 OpenSSH（含/不含 Passphrase）真实推导公钥与指纹；敏感口令使用后物理清零。
+- **SOCKS5 与 SFTP 断点续传校验**：支持本地/远程/动态端口转发与 SFTP 大文件 `RESUME` 前 `InputStream.skip(offset)` 偏移校验。
+
+### 3.2 维度二：终端模拟器核心引擎与高吞吐渲染
+- **有状态 UTF-8 增量解码与录像透传 (`TerminalParser.kt`)**：内置 `CharsetDecoder` 与残余字节缓冲，`feed(String)` / `feed(ByteArray, Int)` 全路径 `@Synchronized`，并将解码文本直通 `onDecodedText` 消除 Asciinema 录像与屏幕解码分离的截断问题；支持现代冒号语法 `38:2::R:G:B` 与完整 DECCKM/DECTCEM/Bracketed Paste/DSR/RI/SU/SD/BEL 响应。
+- **`ViewportSnapshotState` 无堆分配视口与 `LruCache` 匹配缓存 (`TerminalBuffer.kt` / `TerminalView.kt`)**：
+  - `CircularLineBuffer` 结合 `TerminalLinePool` 行池化与行级 `version` 递增追踪；
+  - `onDraw` 零分配复用 `ViewportSnapshotState` 槽位与 512 行级 `LruCache` 正则高亮结果；
+  - 前景/背景/样式采用主题无关的 `TerminalColorEncoding` 语义编码，支持 6 套主题实时热切换渲染历史行，实测稳定流畅。
+- **多语言全功能输入法与触控人体工学**：默认解锁全语种/中文拼音输入法并发射 `commitText`/`finishComposingText`（配合状态栏 `[中/EN]` 快速切换与 ExtraKeys `Ctrl`/`Alt` 组合修饰），多标签页关闭按钮热区扩大至 `36.dp`。
+
+### 3.3 维度三：Android 系统特性与进程级后台保活
+- **进程级 `BastionTermApplication` 托管与 `specialUse` 前台服务**：会话管理器由 `Application` 单例持久化托管并在独立进程周期内维持状态回调；Android 16 环境下使用 `specialUse` 前台服务 + `WakeLock`/`WifiLock` 双锁保活。
+- **Keystore AES-256-GCM 密文快照与 LMKD 冷启动恢复 (`SessionRecoveryStore.kt`)**：使用硬件 Keystore AES-256-GCM 在 `Dispatchers.IO` 防抖异步落盘；进程被系统回收重启后异步在只读历史标签页恢复尾行输出并展示“一键重连全部/清理快照”操作栏，禁止未授权静默重连。
+
+### 3.4 维度四：Compose UI/UX 核心铁律
+- **UI 防变形铁律 (AGENTS.md 第 7.1 节)**：所有处于 `Surface`、`Box` 或微标容器内的 `Text`，强制显式指定：
+  ```kotlin
+  maxLines = 1,
+  softWrap = false,
+  ```
+  同行左侧动态文本必须声明 `weight(1f, fill = false)` 与 `TextOverflow.Ellipsis`，严防汉字换行撑破容器。
+- **UX 防误触断开铁律 (AGENTS.md 第 7.2 节)**：
+  - 单会话关闭（标签页小 `×`、菜单关闭项）强制弹出二次确认；
+  - 活跃连接高危警告：目标会话为 `Connected` 状态时，弹窗以警示色彩醒目标注，提示正在运行的程序将被终止；
+  - 重新连接、批量全部关闭、返回退出应用均有显式前置确认弹窗。
+
+### 3.5 维度五：数据持久化、导入与加解密安全
+- **SQLCipher 统一 Raw Key 规格与交互式容灾恢复 (`AppDatabase.java`)**：启动时通过 `Dispatchers.IO` 异步解封数据库，统一探测标准 Raw Key 并支持旧版 32B PBKDF2 数据库在线 `PRAGMA rekey` 升级；遇硬件密钥失效或坏库立即暂停启动并挂起 `DatabaseRecoveryScreen`，严禁静默覆盖丢库。
+- **Room 2.8.5 拓扑级联恢复与 `@Transaction` 事务**：导出 `schemas/` 供升级留痕；`.btvault` 同步先对自引用文件夹与跨节点跳板机进行拓扑排序并清洗悬空外键，再在原子事务中 `@Upsert` 写入。
+- **兼容 XML 流式大小上限防线**：保留 XXE 强防御并改用流式 `readBoundedBytes` 严控 10MB 体积上限防内存放大攻击。
+- **.btvault 56 字节 Header AAD 认证绑定**：Argon2id (64MB/4轮) 派生密钥，AEAD 密文绑定 Header AAD，任何文件头篡改均在解密时被算法硬件级阻断。
+
+---
+
+## 4. 开发者 SOP 与版本控制流程
+
+由于工程引入了**编译期 Git Commit Hash (40 位 SHA-1 + 7 位短哈希) 及精确秒级构建时间 (`buildTime`) 注入机制**：
+
+### 4.1 “提交即定型，构建即印鉴” (Commit Before Build) 流程
+```
+[功能开发 / 缺陷修复] 
+       ↓
+[本地单元测试与静态检查] (./gradlew testDebugUnitTest)
+       ↓
+[清理临时补丁/过渡 Markdown] (删除项目根目录下 *patch*.md 等过程文件)
+       ↓
+[重新生成全量 Codebase 导出] (powershell -ExecutionPolicy Bypass -File scripts/export_codebase_for_ai.ps1)
+       ↓
+[Git Commit 生成版本指纹] (git add . && git commit -m "...")
+       ↓
+[Gradle 编译打包并自动注入指纹] (./gradlew assembleRelease)
+       ↓
+[真机部署与关于弹窗诊断验证] (adb install ...)
+```
+
+### 4.2 诊断与版本追溯机制
+- 在 App 主页菜单「关于软件与版本」或设置底部卡片可查看 40 位 SHA-1 与秒级构建时间；
+- 严禁将带有 `(dirty)` 标识的构建产物作为测试交付包或正式发布物；
+- **版本号自增与手动覆写机制**：
+  - 默认每次代码变动（Git 提交累积或工作区修改），编译时自动递增 `0.0.1`（由 `version.properties` 与 `computeAppVersion()` 控制）；
+  - 若需声明具体里程碑版本（如 `0.2.0`），可通过 `version.properties` 的 `overrideVersionName`、`-PversionName=...` 或系统环境变量手动声明并锁定，跳过自动递增。
+
+---
+
+## 5. 阶段性里程碑与后续演进路线图 (Phase 4 已交付 & Phase 5+ 展望)
+
+> **Phase 3 已完成交付**：Hilt 2.60.1 + `:core:domain`/`:core:data` Clean Architecture 架构落地、`SftpFileManagerDialog` 远程文件管理、SSH/SOCKS5 端口转发持久化与运行时控制抽屉、`BiometricPrompt` 生物识别隐私锁与敏感凭据门控、消费端 ProGuard 与 `-PsplitAbi=true` ABI 拆分构建优化。
+>
+> **Phase 4 已完成交付**：
+> 1. **纯 Kotlin Mosh SSP 引擎与网络漫游**：SSH 安全引导启动 `mosh-server new`，BouncyCastle `OCBBlockCipher` 实现 AES-128-OCB3 加解密，零代码生成依赖 Protobuf2 + 2MB 解压上限防御，`DatagramChannel` 支持 Wi-Fi ↔ 5G 切换自动重绑定，并在 `TerminalView` 中提供轻量预测回显渲染。
+> 2. **USB OTG 串口 / Telnet (含 TLS) / 本地沙盒 Shell**：集成 `usb-serial-for-android:3.12.0` 与 Room 持久化扩展字段，支持设备扫描、VID/PID/SN 绑定与 Android 16 显式权限交互；支持 RFC IAC/NAWS/TTYPE Telnet 及可选 TLS（轻量警告横幅不阻塞接入）与 `/system/bin/sh -i` 沙盒 Shell；非 SSH2 会话自动收起/禁用 SFTP 与端口转发入口。
+> 3. **平板大屏折叠双栏工作台 & TopAppBar RTT HUD**：基于 `WindowLayoutMetrics` (`>= 840.dp`) 实现可折叠 340dp 主机资产栏 + 终端工作区，并在 TopAppBar 嵌入严格遵守单行铁律的 `TerminalRttHudPill` 实时状态胶囊与诊断详情窗。
+
+### Phase 5+ 远期展望
+1. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。
+2. **硬件安全密钥 (FIDO2 / PIV / YubiKey NFC/USB) SSH 硬件签名扩展**：支持无需导出私钥的硬件安全令牌 SSH 认证与主机指纹签章。

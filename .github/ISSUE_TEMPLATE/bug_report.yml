@@ -1,0 +1,54 @@
+name: Bug Report
+description: Report a crash, protocol bug, or UI/UX issue in BastionTerm
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈 BastionTerm 问题！请在提交前先脱敏服务器 IP、域名、用户名或凭据信息。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Protocol / Module
+      options:
+        - SSH2 / JumpHost
+        - Mosh
+        - Telnet / Telnet-over-TLS
+        - USB OTG Serial
+        - Local Shell
+        - SFTP / Port Forwarding
+        - Database / Vault (.btvault) / XML Import
+        - Biometric Lock / Keep-Alive Service
+        - UI / Terminal Rendering / IME
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: 清晰描述遇到的异常现象
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: 最小可复现步骤
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: Diagnostic Info (关于软件与版本 -> 复制诊断信息)
+      description: 建议在 App「关于软件与版本」中点击「复制诊断信息」后粘贴到此处
+      placeholder: |
+        === BastionTerm 诊断信息 ===
+        应用版本: v0.1.0 ...
+        Git 提交: ...
+    validations:
+      required: false

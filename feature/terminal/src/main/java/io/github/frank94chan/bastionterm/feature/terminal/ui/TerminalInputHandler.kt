@@ -1,0 +1,139 @@
+package io.github.frank94chan.bastionterm.feature.terminal.ui
+
+import android.view.KeyEvent
+import io.github.frank94chan.bastionterm.core.terminal.KeyMapper
+
+/**
+ * Pure state coordinator for soft/hardware keyboard input in [TerminalView].
+ *
+ * Keeps IME composing buffers, raw ASCII mode (`forceAsciiInput`), modifier combinations
+ * (`Ctrl`/`Alt`), and special key ordering (`Enter`/`Tab`/`Del`) consistent and testable.
+ */
+internal class TerminalInputHandler(
+    private val sendRaw: (String) -> Unit,
+    private val getBackspaceSequence: () -> String,
+    private val getArrowSequence: (keyCode: Int) -> String?,
+    private val isCtrlActive: () -> Boolean,
+    private val isAltActive: () -> Boolean,
+    private val onModifiersConsumed: () -> Unit,
+    private val onBeforeSend: () -> Unit = {}
+) {
+
+    sealed interface ActionResult {
+        data object Handled : ActionResult
+        data object DelegateToEditable : ActionResult
+        data object Ignored : ActionResult
+    }
+
+    fun sendWithModifiers(raw: String) {
+        if (raw.isEmpty()) return
+        onBeforeSend()
+        val ctrl = isCtrlActive()
+        val alt = isAltActive()
+        if ((ctrl || alt) && raw.length == 1) {
+            val ch = raw[0]
+            val payload = if (ctrl) KeyMapper.ctrl(ch) else KeyMapper.alt(raw)
+            sendRaw(payload)
+            onModifiersConsumed()
+            return
+        }
+        sendRaw(raw)
+    }
+
+    fun handleCommitText(text: CharSequence?): Boolean {
+        if (text.isNullOrEmpty()) return false
+        sendWithModifiers(text.toString())
+        return true
+    }
+
+    /**
+     * Handles `setComposingText`:
+     * - When `Ctrl`/`Alt` is latched and a single character arrives, fires the modified sequence immediately.
+     * - Otherwise delegates composing text to `Editable` (rendered live at cursor via overlay) until
+     *   `commitText`/`finishComposingText` or control keys commit it once, avoiding double-send on IMEs
+     *   that emit `setComposingText` followed by `commitText`.
+     */
+    fun handleSetComposingText(text: CharSequence?): ActionResult {
+        if (text != null && text.length == 1 && (isCtrlActive() || isAltActive())) {
+            sendWithModifiers(text.toString())
+            return ActionResult.Handled
+        }
+        return ActionResult.DelegateToEditable
+    }
+
+    fun handleDeleteSurroundingText(beforeLength: Int, hasComposing: Boolean): ActionResult {
+        if (hasComposing) {
+            return ActionResult.DelegateToEditable
+        }
+        if (beforeLength > 0) {
+            onBeforeSend()
+            val seq = getBackspaceSequence()
+            val payload = if (beforeLength == 1) seq else seq.repeat(beforeLength)
+            sendRaw(payload)
+            return ActionResult.Handled
+        }
+        return ActionResult.Ignored
+    }
+
+    fun handleKeyDown(
+        keyCode: Int,
+        unicodeChar: Int,
+        isCtrlPressed: Boolean,
+        hasComposing: Boolean,
+        flushComposing: () -> Unit
+    ): ActionResult {
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            if (hasComposing) {
+                return ActionResult.DelegateToEditable
+            }
+            onBeforeSend()
+            sendRaw(getBackspaceSequence())
+            return ActionResult.Handled
+        }
+
+        // Flush any uncommitted IME composing text before dispatching control/navigation keys
+        // so e.g. typing "ls" + Enter sends "ls\r" instead of "\r" followed by "ls".
+        when (keyCode) {
+            KeyEvent.KEYCODE_ENTER -> {
+                flushComposing()
+                onBeforeSend()
+                sendRaw("\r")
+                return ActionResult.Handled
+            }
+            KeyEvent.KEYCODE_TAB -> {
+                flushComposing()
+                onBeforeSend()
+                sendRaw("\t")
+                return ActionResult.Handled
+            }
+            KeyEvent.KEYCODE_ESCAPE -> {
+                flushComposing()
+                onBeforeSend()
+                sendRaw("\u001B")
+                return ActionResult.Handled
+            }
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                val arrow = getArrowSequence(keyCode) ?: return ActionResult.Ignored
+                flushComposing()
+                onBeforeSend()
+                sendRaw(arrow)
+                return ActionResult.Handled
+            }
+        }
+
+        if (unicodeChar != 0) {
+            flushComposing()
+            if (isCtrlPressed) {
+                onBeforeSend()
+                sendRaw(KeyMapper.ctrl(unicodeChar.toChar()))
+                return ActionResult.Handled
+            }
+            sendWithModifiers(unicodeChar.toChar().toString())
+            return ActionResult.Handled
+        }
+        return ActionResult.Ignored
+    }
+}

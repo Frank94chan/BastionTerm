@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- 禁止将含 Keystore 包装秘钥的加密数据库、known_hosts 及恢复快照上传至云端，仅保留用户界面偏好与导入字体 -->
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="bastionterm_db_sec_prefs.xml" />
+        <exclude domain="file" path="known_hosts" />
+        <exclude domain="file" path="session_recovery_snapshot.json" />
+        <exclude domain="file" path="session_recovery_snapshot.enc" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- 设备到设备本地迁移同样排除绑定硬件 Keystore 的秘钥与敏感运行态 -->
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="bastionterm_db_sec_prefs.xml" />
+        <exclude domain="file" path="known_hosts" />
+        <exclude domain="file" path="session_recovery_snapshot.json" />
+        <exclude domain="file" path="session_recovery_snapshot.enc" />
+    </device-transfer>
+</data-extraction-rules>

@@ -1,0 +1,620 @@
+package io.github.frank94chan.bastionterm.feature.hosts.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.frank94chan.bastionterm.core.domain.model.ConnectionResolution
+import io.github.frank94chan.bastionterm.core.domain.model.HostsOverviewSnapshot
+import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
+import io.github.frank94chan.bastionterm.core.domain.repository.AppLockRepository
+import io.github.frank94chan.bastionterm.core.domain.repository.SettingsRepository
+import io.github.frank94chan.bastionterm.core.domain.usecase.BatchUpdateHostsUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.DeleteHostsUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.DuplicateHostsUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.ExportEncryptedVaultUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.ImportVaultOrXmlUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.ManageFolderUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.MoveHostsToFolderUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.ObserveHostsOverviewUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.ResolveConnectionRequestUseCase
+import io.github.frank94chan.bastionterm.core.domain.usecase.SaveSnippetUseCase
+import io.github.frank94chan.bastionterm.core.model.AppSettings
+import io.github.frank94chan.bastionterm.core.model.AuthType
+import io.github.frank94chan.bastionterm.core.model.HighlightRule
+import io.github.frank94chan.bastionterm.core.model.Host
+import io.github.frank94chan.bastionterm.core.model.HostGroup
+import io.github.frank94chan.bastionterm.core.model.ImportConflictStrategy
+import io.github.frank94chan.bastionterm.core.model.ImportedSessionItem
+import io.github.frank94chan.bastionterm.core.model.Snippet
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+
+data class PendingExportDocument(
+    val suggestedFileName: String,
+    val bytes: ByteArray
+)
+
+data class BatchPasswordProgress(
+    val currentIndex: Int,
+    val totalPrompts: Int,
+    val hostLabel: String
+)
+
+data class HostListUiState(
+    val searchQuery: String = "",
+    val selectedGroupId: String? = null,
+    val isMultiSelectMode: Boolean = false,
+    val selectedHostIds: Set<String> = emptySet(),
+    val pendingPasswordConnection: ConnectionResolution.NeedsPassword? = null,
+    val batchPasswordProgress: BatchPasswordProgress? = null,
+    val parsedImportItems: List<ImportedSessionItem>? = null,
+    val pendingImportVault: IncomingImportPayload.EncryptedVault? = null,
+    val isImportingVault: Boolean = false,
+    val importVaultErrorMessage: String? = null,
+    val pendingExportDocument: PendingExportDocument? = null
+)
+
+@HiltViewModel
+class HostListViewModel @Inject constructor(
+    observeHostsOverviewUseCase: ObserveHostsOverviewUseCase,
+    private val resolveConnectionRequestUseCase: ResolveConnectionRequestUseCase,
+    private val batchUpdateHostsUseCase: BatchUpdateHostsUseCase,
+    private val deleteHostsUseCase: DeleteHostsUseCase,
+    private val moveHostsToFolderUseCase: MoveHostsToFolderUseCase,
+    private val duplicateHostsUseCase: DuplicateHostsUseCase,
+    private val manageFolderUseCase: ManageFolderUseCase,
+    private val saveSnippetUseCase: SaveSnippetUseCase,
+    private val exportEncryptedVaultUseCase: ExportEncryptedVaultUseCase,
+    private val importVaultOrXmlUseCase: ImportVaultOrXmlUseCase,
+    private val settingsRepository: SettingsRepository,
+    private val appLockRepository: AppLockRepository
+) : ViewModel() {
+
+    val overview: StateFlow<HostsOverviewSnapshot> = observeHostsOverviewUseCase()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = HostsOverviewSnapshot()
+        )
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+    val highlightRules: StateFlow<List<HighlightRule>> = settingsRepository.highlightRulesFlow
+
+    private val _uiState = MutableStateFlow(HostListUiState())
+    val uiState: StateFlow<HostListUiState> = _uiState.asStateFlow()
+
+    private val _connectEvents = Channel<ConnectionResolution.Ready>(Channel.BUFFERED)
+    val connectEvents = _connectEvents.receiveAsFlow()
+
+    private val _batchConnectEvents = Channel<List<ConnectionResolution.Ready>>(Channel.BUFFERED)
+    val batchConnectEvents = _batchConnectEvents.receiveAsFlow()
+
+    private val _toastMessages = Channel<String>(Channel.BUFFERED)
+    val toastMessages = _toastMessages.receiveAsFlow()
+
+    private class BatchConnectQueue(
+        val slots: MutableList<ConnectionResolution?>,
+        val promptIndices: ArrayDeque<Int>,
+        val totalPrompts: Int,
+        var currentSlotIndex: Int = -1,
+        var handledPrompts: Int = 0,
+        var skippedCount: Int = 0
+    )
+
+    private sealed interface PasswordStepResult {
+        data class NextPrompt(val resolution: ConnectionResolution.NeedsPassword) : PasswordStepResult
+        data class Completed(val resolution: ConnectionResolution.Ready) : PasswordStepResult
+    }
+
+    private var activeBatchQueue: BatchConnectQueue? = null
+
+    fun onSearchQueryChange(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun selectGroup(groupId: String?) {
+        _uiState.update { it.copy(selectedGroupId = groupId) }
+    }
+
+    fun ensureSelectedGroupValid(groups: List<HostGroup>) {
+        val current = _uiState.value.selectedGroupId
+        if (!current.isNullOrEmpty() && groups.none { it.id == current }) {
+            _uiState.update { it.copy(selectedGroupId = null) }
+        }
+    }
+
+    fun setMultiSelectMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isMultiSelectMode = enabled,
+                selectedHostIds = if (enabled) it.selectedHostIds else emptySet()
+            )
+        }
+    }
+
+    fun toggleHostSelection(hostId: String) {
+        _uiState.update { state ->
+            val next = if (hostId in state.selectedHostIds) {
+                state.selectedHostIds - hostId
+            } else {
+                state.selectedHostIds + hostId
+            }
+            state.copy(selectedHostIds = next)
+        }
+    }
+
+    fun toggleSelectAll(filteredHostIds: List<String>) {
+        _uiState.update { state ->
+            val allSelected = filteredHostIds.isNotEmpty() && state.selectedHostIds.size == filteredHostIds.size
+            state.copy(
+                selectedHostIds = if (allSelected) emptySet() else filteredHostIds.toSet()
+            )
+        }
+    }
+
+    fun requestConnect(host: Host) {
+        viewModelScope.launch {
+            activeBatchQueue = null
+            when (val resolution = resolveConnectionRequestUseCase(host)) {
+                is ConnectionResolution.Ready -> _connectEvents.send(resolution)
+                is ConnectionResolution.NeedsPassword -> _uiState.update {
+                    it.copy(
+                        pendingPasswordConnection = resolution,
+                        batchPasswordProgress = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestBatchConnect(hosts: List<Host>) {
+        if (hosts.isEmpty()) return
+        viewModelScope.launch {
+            val resolvedSlots = hosts.map { host ->
+                resolveConnectionRequestUseCase(host) as ConnectionResolution?
+            }.toMutableList()
+            val promptIndices = ArrayDeque<Int>()
+            resolvedSlots.forEachIndexed { idx, res ->
+                if (res is ConnectionResolution.NeedsPassword) {
+                    promptIndices.addLast(idx)
+                }
+            }
+            if (promptIndices.isEmpty()) {
+                activeBatchQueue = null
+                _uiState.update {
+                    it.copy(
+                        isMultiSelectMode = false,
+                        selectedHostIds = emptySet(),
+                        pendingPasswordConnection = null,
+                        batchPasswordProgress = null
+                    )
+                }
+                _batchConnectEvents.send(resolvedSlots.filterIsInstance<ConnectionResolution.Ready>())
+            } else {
+                activeBatchQueue = BatchConnectQueue(
+                    slots = resolvedSlots,
+                    promptIndices = promptIndices,
+                    totalPrompts = promptIndices.size
+                )
+                advanceBatchQueue()
+            }
+        }
+    }
+
+    fun dismissPasswordPrompt() {
+        activeBatchQueue = null
+        _uiState.update {
+            it.copy(
+                pendingPasswordConnection = null,
+                batchPasswordProgress = null
+            )
+        }
+    }
+
+    fun skipCurrentBatchPasswordPrompt() {
+        val queue = activeBatchQueue ?: return
+        if (queue.currentSlotIndex in queue.slots.indices) {
+            queue.slots[queue.currentSlotIndex] = null
+        }
+        queue.handledPrompts++
+        queue.skippedCount++
+        viewModelScope.launch {
+            advanceBatchQueue()
+        }
+    }
+
+    fun submitPromptPassword(inputPassword: String, rememberPassword: Boolean) {
+        val current = _uiState.value.pendingPasswordConnection ?: return
+        viewModelScope.launch {
+            val stepResult = resolvePasswordStep(current, inputPassword, rememberPassword)
+            val batchQueue = activeBatchQueue
+            if (batchQueue == null) {
+                when (stepResult) {
+                    is PasswordStepResult.NextPrompt -> _uiState.update {
+                        it.copy(pendingPasswordConnection = stepResult.resolution)
+                    }
+                    is PasswordStepResult.Completed -> {
+                        _uiState.update { it.copy(pendingPasswordConnection = null) }
+                        _connectEvents.send(stepResult.resolution)
+                    }
+                }
+            } else {
+                when (stepResult) {
+                    is PasswordStepResult.NextPrompt -> _uiState.update {
+                        it.copy(pendingPasswordConnection = stepResult.resolution)
+                    }
+                    is PasswordStepResult.Completed -> {
+                        if (batchQueue.currentSlotIndex in batchQueue.slots.indices) {
+                            batchQueue.slots[batchQueue.currentSlotIndex] = stepResult.resolution
+                        }
+                        batchQueue.handledPrompts++
+                        if (rememberPassword && batchQueue.promptIndices.isNotEmpty()) {
+                            refreshQueuedPromptsWithSavedSecrets(batchQueue)
+                        }
+                        advanceBatchQueue()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun resolvePasswordStep(
+        current: ConnectionResolution.NeedsPassword,
+        inputPassword: String,
+        rememberPassword: Boolean
+    ): PasswordStepResult {
+        val promptTargetHost = if (current.promptingForJumpHost) {
+            current.jumpHostHost ?: current.host
+        } else {
+            current.host
+        }
+        val promptTargetIdentity = if (current.promptingForJumpHost) {
+            current.jumpHostIdentity ?: current.identity
+        } else {
+            current.identity
+        }
+        val updatedIdentity = promptTargetIdentity.copy(plainPassword = inputPassword)
+
+        if (rememberPassword) {
+            runCatching {
+                resolveConnectionRequestUseCase.rememberPasswordForHost(
+                    targetHost = promptTargetHost,
+                    updatedIdentity = updatedIdentity
+                )
+            }
+        }
+
+        return if (current.promptingForJumpHost) {
+            val rebuiltChain = resolveConnectionRequestUseCase.buildJumpHostSpecChain(
+                targetHost = current.host,
+                firstHopHost = current.jumpHostHost,
+                firstHopIdentity = updatedIdentity,
+                firstHopKeyPair = current.jumpHostKeyPair
+            )
+            val stillNeedTarget = current.identity.authType == AuthType.PASSWORD &&
+                current.identity.plainPassword.isNullOrBlank()
+            if (stillNeedTarget) {
+                PasswordStepResult.NextPrompt(
+                    current.copy(
+                        jumpHostIdentity = updatedIdentity,
+                        jumpHostSpec = rebuiltChain,
+                        promptingForJumpHost = false
+                    )
+                )
+            } else {
+                PasswordStepResult.Completed(
+                    ConnectionResolution.Ready(
+                        host = current.host,
+                        identity = current.identity,
+                        keyPair = current.keyPair,
+                        jumpHostSpec = rebuiltChain,
+                        autoStartForwards = current.autoStartForwards
+                    )
+                )
+            }
+        } else {
+            PasswordStepResult.Completed(
+                ConnectionResolution.Ready(
+                    host = current.host,
+                    identity = updatedIdentity,
+                    keyPair = current.keyPair,
+                    jumpHostSpec = current.jumpHostSpec,
+                    autoStartForwards = current.autoStartForwards
+                )
+            )
+        }
+    }
+
+    private suspend fun refreshQueuedPromptsWithSavedSecrets(queue: BatchConnectQueue) {
+        val remaining = ArrayDeque<Int>()
+        while (queue.promptIndices.isNotEmpty()) {
+            val idx = queue.promptIndices.removeFirst()
+            val pending = queue.slots[idx] as? ConnectionResolution.NeedsPassword ?: continue
+            val refreshed = resolveConnectionRequestUseCase(pending.host)
+            queue.slots[idx] = refreshed
+            if (refreshed is ConnectionResolution.NeedsPassword) {
+                remaining.addLast(idx)
+            } else {
+                queue.handledPrompts++
+            }
+        }
+        queue.promptIndices.addAll(remaining)
+    }
+
+    private suspend fun advanceBatchQueue() {
+        val queue = activeBatchQueue ?: return
+        if (queue.promptIndices.isNotEmpty()) {
+            val nextIdx = queue.promptIndices.removeFirst()
+            val nextPrompt = queue.slots[nextIdx] as ConnectionResolution.NeedsPassword
+            queue.currentSlotIndex = nextIdx
+            _uiState.update {
+                it.copy(
+                    pendingPasswordConnection = nextPrompt,
+                    batchPasswordProgress = BatchPasswordProgress(
+                        currentIndex = (queue.handledPrompts + 1).coerceAtMost(queue.totalPrompts),
+                        totalPrompts = queue.totalPrompts,
+                        hostLabel = nextPrompt.host.label
+                    )
+                )
+            }
+            return
+        }
+
+        activeBatchQueue = null
+        val readyList = queue.slots.filterIsInstance<ConnectionResolution.Ready>()
+        if (readyList.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isMultiSelectMode = false,
+                    selectedHostIds = emptySet(),
+                    pendingPasswordConnection = null,
+                    batchPasswordProgress = null
+                )
+            }
+            if (queue.skippedCount > 0) {
+                _toastMessages.send("已跳过 ${queue.skippedCount} 台主机，正在打开其余 ${readyList.size} 台终端")
+            }
+            _batchConnectEvents.send(readyList)
+        } else {
+            _uiState.update {
+                it.copy(
+                    pendingPasswordConnection = null,
+                    batchPasswordProgress = null
+                )
+            }
+            _toastMessages.send("已取消批量打开")
+        }
+    }
+
+    fun deleteSingleHost(host: Host) {
+        viewModelScope.launch {
+            deleteHostsUseCase(listOf(host))
+        }
+    }
+
+    fun batchDuplicateSelected() {
+        val selectedIds = _uiState.value.selectedHostIds
+        val hostsToDuplicate = overview.value.hosts.filter { it.id in selectedIds }
+        viewModelScope.launch {
+            duplicateHostsUseCase(hostsToDuplicate)
+            _uiState.update { it.copy(selectedHostIds = emptySet(), isMultiSelectMode = false) }
+        }
+    }
+
+    fun batchDeleteSelected() {
+        val selectedIds = _uiState.value.selectedHostIds
+        val toDelete = overview.value.hosts.filter { it.id in selectedIds }
+        viewModelScope.launch {
+            deleteHostsUseCase(toDelete)
+            _uiState.update { it.copy(selectedHostIds = emptySet(), isMultiSelectMode = false) }
+        }
+    }
+
+    fun batchMoveSelected(targetGroupId: String?) {
+        val selectedIds = _uiState.value.selectedHostIds
+        val toMove = overview.value.hosts.filter { it.id in selectedIds }
+        viewModelScope.launch {
+            moveHostsToFolderUseCase(toMove, targetGroupId)
+            _uiState.update { it.copy(selectedHostIds = emptySet(), isMultiSelectMode = false) }
+        }
+    }
+
+    fun batchApplyUpdatedHosts(updatedHosts: List<Host>) {
+        viewModelScope.launch {
+            batchUpdateHostsUseCase(updatedHosts)
+            _uiState.update { it.copy(selectedHostIds = emptySet(), isMultiSelectMode = false) }
+        }
+    }
+
+    fun saveFolder(group: HostGroup, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                manageFolderUseCase.saveFolder(group)
+            }.onSuccess {
+                onSaved()
+            }.onFailure { err ->
+                _toastMessages.send(err.message ?: "保存文件夹失败")
+            }
+        }
+    }
+
+    fun deleteFolder(group: HostGroup) {
+        viewModelScope.launch {
+            val snap = overview.value
+            manageFolderUseCase.deleteFolderWithRelink(
+                groupToDelete = group,
+                allGroups = snap.groups,
+                allHosts = snap.hosts
+            )
+            if (_uiState.value.selectedGroupId == group.id) {
+                _uiState.update { it.copy(selectedGroupId = null) }
+            }
+        }
+    }
+
+    fun saveSnippet(snippet: Snippet) {
+        viewModelScope.launch {
+            runCatching {
+                saveSnippetUseCase(snippet)
+            }.onFailure { err ->
+                _toastMessages.send(err.message ?: "保存模板失败")
+            }
+        }
+    }
+
+    fun prepareSafPicker() {
+        appLockRepository.setSuppressNextBackgroundLock(true)
+    }
+
+    fun onSafPickerFinished() {
+        appLockRepository.setSuppressNextBackgroundLock(false)
+    }
+
+    fun inspectIncomingUri(uriString: String) {
+        onSafPickerFinished()
+        viewModelScope.launch {
+            runCatching {
+                importVaultOrXmlUseCase.inspectUri(uriString)
+            }.onSuccess { payload ->
+                when (payload) {
+                    is IncomingImportPayload.EncryptedVault -> _uiState.update {
+                        it.copy(
+                            pendingImportVault = payload,
+                            importVaultErrorMessage = null
+                        )
+                    }
+                    is IncomingImportPayload.SecureCrtXml -> _uiState.update {
+                        it.copy(parsedImportItems = payload.items)
+                    }
+                }
+            }.onFailure { err ->
+                _toastMessages.send("读取/解析文件失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    fun exportVaultForSave(masterPassword: String, onReady: () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = exportEncryptedVaultUseCase.exportBytes(masterPassword.toCharArray())
+                val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+                PendingExportDocument(
+                    suggestedFileName = "bastionterm_backup_${sdf.format(Date())}.btvault",
+                    bytes = bytes
+                )
+            }.onSuccess { doc ->
+                appLockRepository.setSuppressNextBackgroundLock(true)
+                _uiState.update { it.copy(pendingExportDocument = doc) }
+                onReady()
+            }.onFailure { err ->
+                _toastMessages.send("生成备份失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    fun completeExportToUri(uriString: String?) {
+        onSafPickerFinished()
+        val pending = _uiState.value.pendingExportDocument
+        _uiState.update { it.copy(pendingExportDocument = null) }
+        if (uriString == null || pending == null) return
+        viewModelScope.launch {
+            runCatching {
+                exportEncryptedVaultUseCase.saveToUri(uriString, pending.bytes)
+            }.onSuccess {
+                _toastMessages.send("加密资产备份已成功保存到文件！")
+            }.onFailure { err ->
+                _toastMessages.send("保存文件失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    fun shareExportedVault(masterPassword: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = exportEncryptedVaultUseCase.exportBytes(masterPassword.toCharArray())
+                val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+                exportEncryptedVaultUseCase.shareBytes(
+                    vaultBytes = bytes,
+                    fileName = "bastionterm_backup_${sdf.format(Date())}.btvault"
+                )
+            }.onSuccess {
+                onDone()
+            }.onFailure { err ->
+                _toastMessages.send("分享备份失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    fun dismissImportVaultDialog() {
+        if (_uiState.value.isImportingVault) return
+        _uiState.update {
+            it.copy(
+                pendingImportVault = null,
+                importVaultErrorMessage = null
+            )
+        }
+    }
+
+    fun confirmImportVault(masterPassword: String) {
+        val pending = _uiState.value.pendingImportVault ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingVault = true, importVaultErrorMessage = null) }
+            runCatching {
+                importVaultOrXmlUseCase.decryptAndRestoreVault(
+                    vaultBytes = pending.rawBytes,
+                    masterPassword = masterPassword.toCharArray()
+                )
+            }.onSuccess { payload ->
+                _uiState.update {
+                    it.copy(
+                        isImportingVault = false,
+                        pendingImportVault = null,
+                        importVaultErrorMessage = null
+                    )
+                }
+                val highlightMsg = if (payload.highlightRules.isNotEmpty()) "，${payload.highlightRules.size} 条高亮规则" else ""
+                _toastMessages.send(
+                    "成功恢复备份：已导入 ${payload.hosts.size} 台主机，${payload.groups.size} 个分组，${payload.identities.size} 个凭据，${payload.keyPairs.size} 个密钥，${payload.snippets.size} 个代码片段$highlightMsg！"
+                )
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isImportingVault = false,
+                        importVaultErrorMessage = "解密失败：${err.localizedMessage ?: "主密码错误或数据包损坏"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissImportPreview() {
+        _uiState.update { it.copy(parsedImportItems = null) }
+    }
+
+    fun confirmImportSecureCrt(items: List<ImportedSessionItem>, strategy: ImportConflictStrategy) {
+        viewModelScope.launch {
+            runCatching {
+                importVaultOrXmlUseCase.importSecureCrt(items, strategy)
+            }.onSuccess { result ->
+                _uiState.update { it.copy(parsedImportItems = null) }
+                val msg = "成功导入 ${result.importedHostsCount} 台主机" +
+                    (if (result.createdGroupsCount > 0) "，${result.createdGroupsCount} 个文件夹" else "") +
+                    (if (result.skippedCount > 0) " (跳过 ${result.skippedCount} 台重复主机)" else "")
+                _toastMessages.send(msg)
+            }.onFailure { err ->
+                _toastMessages.send("导入失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+}

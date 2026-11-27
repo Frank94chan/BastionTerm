@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="bastionterm_db_sec_prefs.xml" />
+    <exclude domain="file" path="known_hosts" />
+    <exclude domain="file" path="session_recovery_snapshot.json" />
+    <exclude domain="file" path="session_recovery_snapshot.enc" />
+</full-backup-content>

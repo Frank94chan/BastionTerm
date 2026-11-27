@@ -1,0 +1,36 @@
+# Consumer ProGuard / R8 rules for :core:security (BouncyCastle 1.87 & Argon2id)
+-keep class org.bouncycastle.jce.provider.BouncyCastleProvider { *; }
+-keep class org.bouncycastle.jcajce.provider.util.AlgorithmProvider { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.RSA* { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.rsa.** { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.EC* { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.ec.** { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.EdEC* { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.edec.** { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.DSA* { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.dsa.** { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.DH* { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.dh.** { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.X509* { *; }
+-keep class org.bouncycastle.jcajce.provider.asymmetric.x509.** { *; }
+-keep class org.bouncycastle.jcajce.provider.digest.MD5* { *; }
+-keep class org.bouncycastle.jcajce.provider.digest.SHA1* { *; }
+-keep class org.bouncycastle.jcajce.provider.digest.SHA256* { *; }
+-keep class org.bouncycastle.jcajce.provider.digest.SHA384* { *; }
+-keep class org.bouncycastle.jcajce.provider.digest.SHA512* { *; }
+-keep class org.bouncycastle.jcajce.provider.digest.Blake2* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.AES* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.DES* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.DESede* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.ChaCha* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.Poly1305* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.PBE* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.OpenSSLPBKDF* { *; }
+-keep class org.bouncycastle.jcajce.provider.symmetric.ARGON2* { *; }
+-keep class org.bouncycastle.crypto.generators.Argon2BytesGenerator { *; }
+-keep class org.bouncycastle.crypto.util.OpenSSH* { *; }
+-keep class org.bouncycastle.openssl.** { *; }
+-keep class org.bouncycastle.pkcs.** { *; }
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.bouncycastle.pqc.**
+-dontwarn javax.naming.**

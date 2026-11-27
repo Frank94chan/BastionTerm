@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 仅限受控导出目录：vaults 加密配置包与 logs 终端导出文本 -->
+    <cache-path name="export_vaults" path="vaults/" />
+    <cache-path name="export_logs" path="logs/" />
+</paths>
