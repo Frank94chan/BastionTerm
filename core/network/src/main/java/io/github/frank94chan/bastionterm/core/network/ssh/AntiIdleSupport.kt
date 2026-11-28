@@ -2,6 +2,7 @@ package io.github.frank94chan.bastionterm.core.network.ssh
 
 import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
 import io.github.frank94chan.bastionterm.core.model.AppSettings
+import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
 import io.github.frank94chan.bastionterm.core.model.Host
 import java.io.ByteArrayOutputStream
@@ -141,16 +142,14 @@ object KeepAliveAntiIdlePolicy {
         return true
     }
 
-    fun isNonRetryableFailure(throwable: Throwable): Boolean {
+    fun isHostKeyFailure(throwable: Throwable): Boolean {
         var cur: Throwable? = throwable
         while (cur != null) {
             val msg = (cur.message ?: "").lowercase()
-            if ("auth fail" in msg ||
-                "auth cancel" in msg ||
-                "userauth" in msg ||
-                "hostkey" in msg ||
-                "reject" in msg && "key" in msg ||
-                "unknownhostkey" in msg
+            if ("hostkey" in msg ||
+                "unknownhostkey" in msg ||
+                "host key" in msg ||
+                ("reject" in msg && "key" in msg)
             ) {
                 return true
             }
@@ -158,4 +157,41 @@ object KeepAliveAntiIdlePolicy {
         }
         return false
     }
+
+    /**
+     * 判断连接异常是否属于用户名/密码等身份认证失败（严格排除 HostKey 指纹校验类异常）。
+     */
+    fun isCredentialAuthFailure(throwable: Throwable): Boolean {
+        if (isHostKeyFailure(throwable)) return false
+        var cur: Throwable? = throwable
+        while (cur != null) {
+            val msg = (cur.message ?: "").lowercase()
+            if ("auth fail" in msg ||
+                "auth cancel" in msg ||
+                "userauth" in msg ||
+                "authentication fail" in msg ||
+                "authentication failed" in msg
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    /**
+     * 判断用户在异常态点击“重试连接”时，是否应先自动弹出凭据修改对话框而非直接重连。
+     */
+    fun shouldPromptCredentialsOnRetry(
+        protocol: ConnectionProtocol,
+        authType: AuthType,
+        failure: Throwable?
+    ): Boolean {
+        if (protocol != ConnectionProtocol.SSH2) return false
+        if (authType != AuthType.PASSWORD) return false
+        return failure != null && isCredentialAuthFailure(failure)
+    }
+
+    fun isNonRetryableFailure(throwable: Throwable): Boolean =
+        isHostKeyFailure(throwable) || isCredentialAuthFailure(throwable)
 }

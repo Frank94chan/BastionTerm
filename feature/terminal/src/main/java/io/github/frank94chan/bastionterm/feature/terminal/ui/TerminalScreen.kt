@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,13 +92,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.frank94chan.bastionterm.core.model.AuthType
+import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
+import io.github.frank94chan.bastionterm.core.network.ssh.KeepAliveAntiIdlePolicy
 import io.github.frank94chan.bastionterm.core.network.ssh.SshConnectionState
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSession
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSessionManager
@@ -203,6 +208,26 @@ fun TerminalScreen(
         currentMatchIndex = prevIdx
         terminalViewRef?.currentSearchMatchIndex = prevIdx
         terminalViewRef?.scrollToLine(searchMatches[prevIdx].lineIndex)
+    }
+
+    fun retryActiveSession(useReconnect: Boolean) {
+        val errorState = activeSession.connectionState as? SshConnectionState.Error
+        if (KeepAliveAntiIdlePolicy.shouldPromptCredentialsOnRetry(
+                protocol = activeSession.host.protocol,
+                authType = activeSession.identity.authType,
+                failure = errorState?.throwable
+            )
+        ) {
+            viewModel.updateDialogs { it.copy(showPasswordPromptDialog = true) }
+            return
+        }
+        if (useReconnect) {
+            sessionManager.reconnectSession(activeSession.id)
+        } else {
+            sessionManager.connectSession(activeSession) {
+                terminalViewRef?.postInvalidate()
+            }
+        }
     }
 
     LaunchedEffect(searchQuery, isCaseSensitive, isRegex, isSearchActive, activeSession.id, searchDebounceTrigger) {
@@ -383,7 +408,7 @@ fun TerminalScreen(
                             ) {
                                 viewModel.updateDialogs { it.copy(sessionToConfirmReconnect = activeSession) }
                             } else {
-                                sessionManager.reconnectSession(activeSession.id)
+                                retryActiveSession(useReconnect = true)
                             }
                         }) {
                             Icon(
@@ -746,29 +771,35 @@ fun TerminalScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(onClick = onBack) {
-                                Text("返回主机列表", color = MaterialTheme.colorScheme.onSurface)
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            if (activeSession.identity.authType == io.github.frank94chan.bastionterm.core.model.AuthType.PASSWORD) {
-                                OutlinedButton(onClick = { viewModel.updateDialogs { it.copy(showPasswordPromptDialog = true) } }) {
-                                    Text("输入密码重试", color = LocalSshColors.current.info, maxLines = 1, softWrap = false)
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = onBack,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "返回主机列表",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Button(
-                                onClick = {
-                                    sessionManager.connectSession(activeSession) {
-                                        terminalViewRef?.postInvalidate()
-                                    }
-                                },
+                                onClick = { retryActiveSession(useReconnect = false) },
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                             ) {
-                                Text("重试连接", color = MaterialTheme.colorScheme.onPrimary)
+                                Text(
+                                    text = "重试连接",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -777,14 +808,17 @@ fun TerminalScreen(
         }
     }
 
-    // 缺少密码输入/重试对话框
+    // 用户名/密码输入重试对话框（仅更新当前会话内存凭据，不覆盖数据库记录）
     if (dialogState.showPasswordPromptDialog) {
         TerminalPasswordDialog(
             host = activeSession.host,
             identity = activeSession.identity,
             onDismiss = { viewModel.updateDialogs { it.copy(showPasswordPromptDialog = false) } },
-            onConfirm = { inputPassword ->
-                activeSession.identity = activeSession.identity.copy(plainPassword = inputPassword)
+            onConfirm = { inputUsername, inputPassword ->
+                activeSession.identity = activeSession.identity.copy(
+                    username = inputUsername,
+                    plainPassword = inputPassword
+                )
                 viewModel.updateDialogs { it.copy(showPasswordPromptDialog = false) }
                 sessionManager.connectSession(activeSession) {
                     terminalViewRef?.postInvalidate()
@@ -1446,37 +1480,69 @@ fun DisplaySettingsDialog(
 }
 
 /**
- * 终端内密码输入/重试对话框
+ * 终端内用户名与密码重试对话框（仅更新当前会话内存凭据，不覆盖数据库记录）
  */
 @Composable
 fun TerminalPasswordDialog(
     host: Host,
     identity: Identity,
     onDismiss: () -> Unit,
-    onConfirm: (password: String) -> Unit
+    onConfirm: (username: String, password: String) -> Unit
 ) {
-    var password by remember { mutableStateOf("") }
+    var username by remember(identity.id, identity.username) { mutableStateOf(identity.username) }
+    var password by remember(identity.id, identity.username) { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+
+    val trimmedUsername = username.trim()
+    val hasExistingPassword = !identity.plainPassword.isNullOrEmpty()
+    val isUsernameChanged = trimmedUsername != identity.username.trim()
+    val canConfirm = trimmedUsername.isNotEmpty() &&
+        (password.isNotEmpty() || (hasExistingPassword && isUsernameChanged))
 
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.imePadding(),
         icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("输入 SSH 连接密码", fontWeight = FontWeight.Bold) },
+        title = { Text("输入 SSH 登录凭据", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "主机: ${host.label} (${identity.username}@${host.hostname}:${host.port})",
+                    text = "主机: ${host.label} (${host.hostname}:${host.port})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text("SSH 连接密码 *", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text("登录用户名 *", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    placeholder = { Text("请输入 SSH 登录用户名", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = if (hasExistingPassword) "SSH 连接密码（仅改用户名时可留空）" else "SSH 连接密码 *",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    placeholder = { Text("请输入 SSH 登录密码", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) },
+                    placeholder = {
+                        Text(
+                            text = if (hasExistingPassword) "输入新密码（留空沿用当前密码）" else "请输入 SSH 登录密码",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { passwordVisible = !passwordVisible }) {
@@ -1488,19 +1554,27 @@ fun TerminalPasswordDialog(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    text = "仅用于本次会话重连，不会修改本地已保存的凭据记录。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(password) },
-                enabled = password.isNotEmpty()
+                onClick = {
+                    val effectivePassword = if (password.isNotEmpty()) password else (identity.plainPassword ?: "")
+                    onConfirm(trimmedUsername, effectivePassword)
+                },
+                enabled = canConfirm
             ) {
-                Text("连接")
+                Text("连接", maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消")
+                Text("取消", maxLines = 1, softWrap = false)
             }
         }
     )

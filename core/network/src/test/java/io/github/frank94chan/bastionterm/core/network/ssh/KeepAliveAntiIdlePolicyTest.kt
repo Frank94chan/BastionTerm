@@ -2,6 +2,7 @@ package io.github.frank94chan.bastionterm.core.network.ssh
 
 import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
 import io.github.frank94chan.bastionterm.core.model.AppSettings
+import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
 import io.github.frank94chan.bastionterm.core.model.Host
 import com.jcraft.jsch.JSch
@@ -166,6 +167,60 @@ class KeepAliveAntiIdlePolicyTest {
                 wasConnectedOnce = true,
                 userDisconnected = false,
                 failure = null
+            )
+        )
+    }
+
+    @Test
+    fun `credential auth failure detector separates auth errors from hostkey and network errors`() {
+        val authFail = Exception("Auth fail for methods 'publickey,keyboard-interactive,password'")
+        val wrappedAuthFail = RuntimeException("connect failed", Exception("USERAUTH fail"))
+        val hostKeyChanged = Exception("HostKey has been changed: 10.0.0.1")
+        val unknownHostKey = Exception("UnknownHostKey: 10.0.0.1")
+        val networkTimeout = IOException("Connection timed out")
+
+        assertTrue(KeepAliveAntiIdlePolicy.isCredentialAuthFailure(authFail))
+        assertTrue(KeepAliveAntiIdlePolicy.isCredentialAuthFailure(wrappedAuthFail))
+        assertFalse(KeepAliveAntiIdlePolicy.isCredentialAuthFailure(hostKeyChanged))
+        assertFalse(KeepAliveAntiIdlePolicy.isCredentialAuthFailure(unknownHostKey))
+        assertFalse(KeepAliveAntiIdlePolicy.isCredentialAuthFailure(networkTimeout))
+
+        assertTrue(KeepAliveAntiIdlePolicy.isNonRetryableFailure(hostKeyChanged))
+        assertTrue(KeepAliveAntiIdlePolicy.isNonRetryableFailure(authFail))
+
+        assertTrue(
+            KeepAliveAntiIdlePolicy.shouldPromptCredentialsOnRetry(
+                protocol = ConnectionProtocol.SSH2,
+                authType = AuthType.PASSWORD,
+                failure = authFail
+            )
+        )
+        assertFalse(
+            KeepAliveAntiIdlePolicy.shouldPromptCredentialsOnRetry(
+                protocol = ConnectionProtocol.SSH2,
+                authType = AuthType.PASSWORD,
+                failure = hostKeyChanged
+            )
+        )
+        assertFalse(
+            KeepAliveAntiIdlePolicy.shouldPromptCredentialsOnRetry(
+                protocol = ConnectionProtocol.SSH2,
+                authType = AuthType.PASSWORD,
+                failure = networkTimeout
+            )
+        )
+        assertFalse(
+            KeepAliveAntiIdlePolicy.shouldPromptCredentialsOnRetry(
+                protocol = ConnectionProtocol.SSH2,
+                authType = AuthType.KEY,
+                failure = authFail
+            )
+        )
+        assertFalse(
+            KeepAliveAntiIdlePolicy.shouldPromptCredentialsOnRetry(
+                protocol = ConnectionProtocol.TELNET,
+                authType = AuthType.PASSWORD,
+                failure = authFail
             )
         )
     }
