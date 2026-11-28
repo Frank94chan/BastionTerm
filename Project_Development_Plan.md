@@ -1,7 +1,7 @@
 # BastionTerm（全功能多协议终端与运维工作站）架构设计与演进指导书
 
 > **项目名称**：BastionTerm (`io.github.frank94chan.bastionterm`)  
-> **核心规范**：Java 25 | Gradle 9.9.2 | Android 16 (API Level 36) | Material 3 (Compose) | Clean Architecture + Hilt 2.60.1 UDF  
+> **核心规范**：Java 25 | Gradle 9.9.2 | Android 16+ (API Level 36+) | Material 3 (Compose) | Clean Architecture + Hilt 2.60.1 UDF  
 > **版本准则**：“提交即定型，构建即印鉴” (Commit Before Build)  
 > **开源协议**：GNU GPL v3.0  
 > **最后修订**：2026 年 11 月
@@ -21,7 +21,7 @@
 | :--- | :--- | :--- |
 | **JDK 版本** | **Java 25** | AGP 9.5.2 + Kotlin 2.4.21 + KSP 2.3.12 + Gradle 9.9.2，全模块统一 `jvmTarget = "25"` |
 | **构建工具** | **Gradle 9.9.2 + Hilt 2.60.1** | 启用 Configuration Cache、Hilt `@HiltAndroidApp` 注入、`-PsplitAbi=true` ABI 拆分与 Release 签名校验门禁 |
-| **最低系统要求** | **Android 16 (API Level 36)** | 独占适配 Android 16 平台基准能力 |
+| **最低系统要求** | **Android 16+ (API Level 36+)** | 独占适配 Android 16+ 平台基准能力 |
 | **目标/编译版本** | **TargetSdk 36 / CompileSdk 37 (`minor = 1`)** | 运行时对齐 Android 16，编译平台基于 `android-37.1` 适配 Compose UI 1.13 |
 | **UI 开发框架** | **Jetpack Compose (Material 3)** | Material 3 规范与 `:core:designsystem` (三态主题 / 动态壁纸取色 / AMOLED 纯黑 / 对比度护栏) |
 | **架构模式** | **Clean Architecture + Hilt @HiltViewModel + UDF** | `:core:domain` 纯 JVM 接口/UseCase 与 `:core:data` 实现解耦、单向数据流（UDF）、Coroutines + Flow |

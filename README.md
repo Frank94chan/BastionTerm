@@ -1,6 +1,6 @@
 # BastionTerm (移动端旗舰级安全终端与运维工作站)
 
-[![Android 16 Exclusive](https://img.shields.io/badge/Android-16%20(API%2036)%20Exclusive-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
+[![Android 16+ Exclusive](https://img.shields.io/badge/Android-16%2B%20(API%2036%2B)%20Exclusive-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![CI](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml/badge.svg)](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/Release-v0.1.0%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
@@ -10,7 +10,7 @@
 [![Clean Architecture](https://img.shields.io/badge/Architecture-Clean%20%2B%20Hilt%20UDF-00C853?style=flat-square)](https://github.com/Frank94Chan/BastionTerm)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 
-> **BastionTerm** 是一款专为 **Android 16 (API 36)** 深度定制打造的移动端旗舰级系统管理与终端运维工作站。采用 `:core:domain` / `:core:data` + Hilt Clean Architecture 分层，集 **SSH2 / Mosh / Telnet(TLS) / USB OTG 物理串口 / 本地 Shell** 多协议引擎、资产与端口转发全生命周期管理、平板大屏折叠双栏工作台、实时延迟 RTT HUD、SFTP 远程文件管理器、生物识别隐私锁、E2EE 跨端同步以及系统级防杀保活于一体。
+> **BastionTerm** 是一款专为 **Android 16+ (API 36+)** 深度定制打造的移动端旗舰级系统管理与终端运维工作站。采用 `:core:domain` / `:core:data` + Hilt Clean Architecture 分层，集 **SSH2 / Mosh / Telnet(TLS) / USB OTG 物理串口 / 本地 Shell** 多协议引擎、资产与端口转发全生命周期管理、平板大屏折叠双栏工作台、实时延迟 RTT HUD、SFTP 远程文件管理器、生物识别隐私锁、E2EE 跨端同步以及系统级防杀保活于一体。
 
 ---
 
@@ -142,7 +142,7 @@ BastionTerm (13 Modules, Clean Architecture + Hilt 2.60.1)
 | :--- | :--- | :--- |
 | **JDK 版本** | **Java 25** | AGP 9.5.2 + Kotlin 2.4.21 + KSP 2.3.12 + Gradle 9.9.2，全模块统一 `jvmTarget = "25"` |
 | **构建系统** | **Gradle 9.9.2** | 启用 Configuration Cache 与资源化时间注入 (`@string/app_build_time`) |
-| **Android SDK** | **MinSdk 36 / TargetSdk 36 / CompileSdk 37 (37.1 Minor)** | Android 16+ (API 36) 运行基线，基于 `android-37.1` 编译 Compose 1.13 |
+| **Android SDK** | **MinSdk 36 / TargetSdk 36 / CompileSdk 37 (37.1 Minor)** | Android 16+ (API 36+) 运行基线，基于 `android-37.1` 编译 Compose 1.13 |
 | **UI 框架** | **Jetpack Compose BOM 2026.11.01 (Material 3 1.5.0)** | 全量 Material Design 3 语义主题、动态取色、AMOLED 纯黑与 WCAG 对比度护栏 |
 | **密码学底座** | **SQLCipher 4.20.0 + BouncyCastle 1.87 + mwiede JSch 2.28.8** | 军工级全库加密、现代 SSH 协议栈与 Argon2id KDF |
 
@@ -182,7 +182,7 @@ git commit -m "feat(terminal): 优化环形行缓冲内存复用"
 ./gradlew assembleRelease assembleDebug
 ./gradlew assembleRelease -PsplitAbi=true
 
-# 5. 安装到已连接的 Android 16 设备
+# 5. 安装到已连接的 Android 16+ 设备
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
