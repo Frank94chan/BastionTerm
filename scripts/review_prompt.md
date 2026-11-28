@@ -24,7 +24,7 @@
 - 终端 Compose 视图 (`TerminalView.kt`)：`LruCache` 高亮缓存、手势/光标控制、文本选择复制工具栏、`TerminalFontRepository` 共享 SAF 字体渲染，与全语种 IME + `[中/EN]` 输入状态集成。
 
 #### 3. Android 系统架构与后台长连接保活 (Android System Architecture & Keep-Alive)
-- 前台保活服务 (TerminalSessionService.kt)：是否完全适配 Android 14/15/16 (TargetSdk 36) 的前台服务类型（Foreground Service Type）规范，并在 `ConnectivityManager.NetworkCallback` 中安全通知 Mosh 漫游重绑定？
+- 前台保活服务 (TerminalSessionService.kt)：是否完全适配 Android 16+ (MinSdk 36 / TargetSdk 36) 的前台服务类型（Foreground Service Type）规范，并在 `ConnectivityManager.NetworkCallback` 中安全通知 Mosh 漫游重绑定？
 - 通知栏与待处理意图 (KeepAliveNotificationReceiver)：PendingIntent 的不可变性标志 (FLAG_IMMUTABLE) 与 BroadcastReceiver 的导出防护 (android:exported)。
 - 状态保持与生命周期容灾：屏幕旋转、分屏多任务、系统低内存杀死进程后的会话状态与屏幕缓冲区恢复能力。
 
@@ -35,7 +35,7 @@
 
 #### 5. Clean Architecture、Hilt 依赖注入与持久化导入安全 (Clean Architecture, Persistence & Import Security)
 - `:core:domain` 纯 JVM 边界与 `:core:data` 数据实现分离：`@HiltViewModel` 与 `UseCase` 单向数据流是否彻底隔绝了 UI 层对 Room `AppDatabase` 的直接调用？`EncryptedDatabaseCoordinator` 的 `StateFlow<DatabaseSessionState>` 异步初始化与损坏隔离流是否健壮？
-- Room 数据库 Entity 与 DAO 事务完整性（含 `SaveHostUseCase` 级联原子更新主机/内联凭据/端口转发规则），主从表关联与类型转换器 (`AppTypeConverters.java`)。
+- Room 数据库 Entity 与 DAO 事务完整性（含 `SaveHostUseCase` 级联原子更新主机/内联凭据/端口转发规则），主从表关联与类型转换器 (`AppTypeConverters.kt`)。
 - 第三方会话导入解析器 (SecureCrtXmlParser.kt、SessionImportManager.kt)：针对 XML/JSON 解析是否存在 XXE（XML 外部实体注入）、Billion Laughs 或路径遍历等安全隐患？
 - 端到端加密同步 (VaultSyncManager.kt)：同步载荷的数据完整性校验与签名防篡改。
 

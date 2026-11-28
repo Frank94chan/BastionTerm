@@ -20,7 +20,7 @@ Write-Host "==========================================================" -Foregro
 Write-Host "Project Root: $ProjectRoot"
 Write-Host "Output Target: $OutputPath"
 
-$ExcludeDirRegex = '\\(build|\.gradle|\.git|\.idea|\.kotlin|gradle\\wrapper|scripts|keystore)\\'
+$ExcludeDirRegex = '[\\/](build|\.gradle|\.git|\.idea|\.kotlin|gradle[\\/]wrapper|scripts|keystore)[\\/]'
 
 $ExcludeExtensions = @(
     '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico',

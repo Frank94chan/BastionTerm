@@ -190,7 +190,7 @@ graph TD
 ```
 
 ### 4.2 诊断与版本追溯机制
-- 在 App 主页菜单「关于软件与版本」或设置底部卡片可查看 40 位 SHA-1 与秒级构建时间；
+- 在 App 主页菜单「关于软件与版本」可查看 40 位 SHA-1 与秒级构建时间；
 - 严禁将带有 `(dirty)` 标识的构建产物作为测试交付包或正式发布物；
 - **版本号与 Build 号管理机制**：
   - 当前采用**“版本号手动更新、Build 号自动递增”**策略：在 `version.properties` 中通过 `overrideVersionName` 手动维护 `versionName`（如 `0.1.0`），同时保持 `overrideVersionCode` 注释，由 `computeAppVersion()` 基于 `baseVersionCode` 与 Git 提交数自动递增 `versionCode`（工作区 dirty 时额外 `+1`）；
