@@ -2,7 +2,7 @@
 
 [![Android 16+ Exclusive](https://img.shields.io/badge/Android-16%2B%20(API%2036%2B)%20Exclusive-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![CI](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml/badge.svg)](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.1.0%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
+[![Release](https://img.shields.io/badge/Release-v0.1.1%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Java](https://img.shields.io/badge/JDK-25-orange?style=flat-square&logo=openjdk&logoColor=white)](https://openjdk.org)
 [![Gradle](https://img.shields.io/badge/Gradle-9.9.2-02303A?style=flat-square&logo=gradle&logoColor=white)](https://gradle.org)
