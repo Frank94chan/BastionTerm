@@ -36,8 +36,9 @@
 
 ## 3. 版本号控制 (`version.properties`)
 
-- **自动递增（默认）**：基于 `baseVersionName` 与 `baseCommit`，存在提交累积或未提交改动时，patch 位自动 `+1`、`versionCode` 自动 `+1`。
-- **手动锁定**：通过 `version.properties`（`overrideVersionName` / `overrideVersionCode`）、环境变量（`APP_VERSION_NAME` / `APP_VERSION_CODE`）或 Gradle 参数（`-PversionName=x.y.z -PversionCode=n`）覆写；正式发版后更新 `baseVersionName` 与 `baseCommit` 重置基准。
+- **版本号手动、Build 号自动（当前配置）**：在 `version.properties` 中设置 `overrideVersionName` 手动管理 `versionName`（发版时手动更新），同时保持 `overrideVersionCode` 注释，由 `computeAppVersion()` 基于 `baseVersionCode` 与 Git 提交数/工作区状态自动递增 `versionCode`。
+- **全自动递增**：注释掉 `overrideVersionName` 后，基于 `baseVersionName` 与 `baseCommit`，存在提交累积或未提交改动时，patch 位与 `versionCode` 均自动 `+1`。
+- **全手动锁定**：同时通过 `version.properties`（`overrideVersionCode`）、环境变量（`APP_VERSION_NAME` / `APP_VERSION_CODE`）或 Gradle 参数（`-PversionName=x.y.z -PversionCode=n`）覆写。
 
 ## 4. Git 提交规范 (Conventional Commits)
 

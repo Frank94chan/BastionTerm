@@ -192,9 +192,9 @@ graph TD
 ### 4.2 诊断与版本追溯机制
 - 在 App 主页菜单「关于软件与版本」或设置底部卡片可查看 40 位 SHA-1 与秒级构建时间；
 - 严禁将带有 `(dirty)` 标识的构建产物作为测试交付包或正式发布物；
-- **版本号自增与手动覆写机制**：
-  - 默认每次代码变动（Git 提交累积或工作区修改），编译时自动递增 `0.0.1`（由 `version.properties` 与 `computeAppVersion()` 控制）；
-  - 若需声明具体里程碑版本（如 `0.2.0`），可通过 `version.properties` 的 `overrideVersionName`、`-PversionName=...` 或系统环境变量手动声明并锁定，跳过自动递增。
+- **版本号与 Build 号管理机制**：
+  - 当前采用**“版本号手动更新、Build 号自动递增”**策略：在 `version.properties` 中通过 `overrideVersionName` 手动维护 `versionName`（如 `0.1.0`），同时保持 `overrideVersionCode` 注释，由 `computeAppVersion()` 基于 `baseVersionCode` 与 Git 提交数自动递增 `versionCode`（工作区 dirty 时额外 `+1`）；
+  - 若注释 `overrideVersionName` 则切回 patch 位自动 `+1` 模式，也可通过 `-PversionName` / `-PversionCode` 或环境变量显式覆写。
 
 ---
 
