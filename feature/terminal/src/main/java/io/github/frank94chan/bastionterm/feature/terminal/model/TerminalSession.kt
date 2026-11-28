@@ -88,6 +88,10 @@ class TerminalSession(
     var connectionState: SshConnectionState by mutableStateOf(SshConnectionState.Idle)
     var isRestoredSnapshot: Boolean by mutableStateOf(false)
 
+    val isLiveConnection: Boolean
+        get() = connectionState is SshConnectionState.Connected ||
+            connectionState is SshConnectionState.Connecting
+
     var sizingMode by mutableStateOf(TerminalSizingMode.AUTO_FREE_ZOOM)
     var targetColumns by mutableIntStateOf(initialCols)
     var fontSizeSp by mutableFloatStateOf(host.fontSizeSp.toFloat())

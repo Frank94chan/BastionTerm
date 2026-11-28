@@ -6,7 +6,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.frank94chan.bastionterm.core.common.di.MonotonicClock
 import io.github.frank94chan.bastionterm.core.domain.repository.AppLockRepository
-import io.github.frank94chan.bastionterm.core.network.ssh.SshConnectionState
 import io.github.frank94chan.bastionterm.feature.terminal.model.SessionRecoveryStore
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSessionManager
 import io.github.frank94chan.bastionterm.service.TerminalSessionService
@@ -41,10 +40,7 @@ class BastionTermApplication : Application() {
         }
 
         sessionManager.onSessionsChanged = { sessions ->
-            val connectedSessions = sessions.filter {
-                it.connectionState is SshConnectionState.Connected ||
-                    it.connectionState is SshConnectionState.Connecting
-            }
+            val connectedSessions = sessions.filter { it.isLiveConnection }
             if (connectedSessions.isNotEmpty()) {
                 val summary = connectedSessions.firstOrNull()
                     ?.let { "${it.displayTitle} (${it.displaySubtitle})" }

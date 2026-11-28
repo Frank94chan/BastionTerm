@@ -77,9 +77,7 @@ object SessionRecoveryStore {
      */
     fun saveSnapshots(context: Context, sessions: List<TerminalSession>) {
         val appCtx = context.applicationContext
-        val activePayloads = sessions.filter {
-            it.connectionState is SshConnectionState.Connected || it.connectionState is SshConnectionState.Connecting
-        }.map { s ->
+        val activePayloads = sessions.filter { it.isLiveConnection }.map { s ->
             SnapshotRawPayload(
                 sessionId = s.id,
                 hostId = s.host.id,

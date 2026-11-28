@@ -1019,9 +1019,7 @@ fun TerminalScreen(
 
     // 全部会话关闭二次确认弹窗 (防误触)
     if (dialogState.showConfirmCloseAllDialog) {
-        val activeSessionsCount = sessionManager.sessions.count {
-            it.connectionState is SshConnectionState.Connected || it.connectionState is SshConnectionState.Connecting
-        }
+        val activeSessionsCount = sessionManager.getLiveSessions().size
         ConfirmCloseAllSessionsDialog(
             sessionsCount = sessionManager.sessions.size,
             activeSessionsCount = activeSessionsCount,

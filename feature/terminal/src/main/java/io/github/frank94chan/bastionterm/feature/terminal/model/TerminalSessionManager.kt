@@ -927,6 +927,23 @@ class TerminalSessionManager(
         }
     }
 
+    fun getLiveSessions(): List<TerminalSession> =
+        sessions.filter { it.isLiveConnection }
+
+    fun isHostInLiveSession(hostId: String): Boolean =
+        sessions.any { it.host.id == hostId && it.isLiveConnection }
+
+    /**
+     * 当当前活动会话处于连接失败 ([SshConnectionState.Error]) 状态时将其自动关闭，
+     * 避免残留无效报错标签页；已连接过并断开 ([SshConnectionState.Disconnected]) 的会话保留以查看历史输出。
+     */
+    fun closeActiveSessionIfError(): Boolean {
+        val current = activeSession ?: return false
+        if (current.connectionState !is SshConnectionState.Error) return false
+        closeSession(current.id)
+        return true
+    }
+
     fun getConnectedSessions(): List<TerminalSession> {
         return sessions.filter {
             it.connectionState is SshConnectionState.Connected &&

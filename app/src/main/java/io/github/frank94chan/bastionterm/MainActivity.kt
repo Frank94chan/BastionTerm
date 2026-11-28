@@ -82,7 +82,6 @@ import io.github.frank94chan.bastionterm.core.model.AppVersion
 import io.github.frank94chan.bastionterm.core.model.HostKeyVerificationRequest
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
 import io.github.frank94chan.bastionterm.core.model.UsbSerialDeviceDescriptor
-import io.github.frank94chan.bastionterm.core.network.ssh.SshConnectionState
 import io.github.frank94chan.bastionterm.feature.hosts.ui.HostListScreen
 import io.github.frank94chan.bastionterm.feature.terminal.ui.ExtraKeysCustomizationSheet
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalScreen
@@ -232,9 +231,24 @@ class MainActivity : FragmentActivity() {
                                     )
                                     var isSidebarExpanded by remember { mutableStateOf(true) }
 
-                                    // 紧凑单栏模式下且处于终端视图、未锁屏时，系统返回键返回到主机列表 (保持后台会话运行)
+                                    val liveSessions = sessionManager.getLiveSessions()
+                                    val liveSessionsCount = liveSessions.size
+                                    val liveSessionSummary = (sessionManager.activeSession?.takeIf { it.isLiveConnection }
+                                        ?: liveSessions.firstOrNull())?.let {
+                                        "${it.displayTitle} (${it.displaySubtitle})"
+                                    }
+                                    val handleConfirmExitAction: (Boolean) -> Unit = { keepInBackground ->
+                                        if (keepInBackground) {
+                                            moveTaskToBack(true)
+                                        } else {
+                                            mainViewModel.closeAllSessionsAndStopService()
+                                            finishAffinity()
+                                        }
+                                    }
+
+                                    // 紧凑单栏模式下且处于终端视图、未锁屏时，系统返回键返回到主机列表 (保持活跃会话后台运行，自动关闭 Error 会话)
                                     BackHandler(enabled = !isDualPaneMode && isInTerminalView && !appLockState.isLocked) {
-                                        mainViewModel.setInTerminalView(false)
+                                        mainViewModel.returnFromTerminalToHostList()
                                     }
 
                                     if (isDualPaneMode) {
@@ -243,27 +257,13 @@ class MainActivity : FragmentActivity() {
                                                 Row(modifier = Modifier.width(340.dp).fillMaxHeight()) {
                                                     HostListScreen(
                                                         modifier = Modifier.weight(1f).fillMaxHeight(),
-                                                        activeSessionsCount = sessionManager.sessions.size,
-                                                        activeSessionSummary = sessionManager.activeSession?.let {
-                                                            "${it.displayTitle} (${it.displaySubtitle})"
-                                                        },
+                                                        activeSessionsCount = liveSessionsCount,
+                                                        activeSessionSummary = liveSessionSummary,
                                                         isHostInActiveSession = { hostId ->
-                                                            sessionManager.sessions.any {
-                                                                it.host.id == hostId && (
-                                                                    it.connectionState is SshConnectionState.Connected ||
-                                                                        it.connectionState is SshConnectionState.Connecting
-                                                                    )
-                                                            }
+                                                            sessionManager.isHostInLiveSession(hostId)
                                                         },
                                                         onReturnToTerminal = null,
-                                                        onConfirmExitAction = { keepInBackground ->
-                                                            if (keepInBackground) {
-                                                                moveTaskToBack(true)
-                                                            } else {
-                                                                mainViewModel.closeAllSessionsAndStopService()
-                                                                finishAffinity()
-                                                            }
-                                                        },
+                                                        onConfirmExitAction = handleConfirmExitAction,
                                                         onConnectReady = { ready ->
                                                             mainViewModel.connectResolved(ready)
                                                         },
@@ -284,7 +284,10 @@ class MainActivity : FragmentActivity() {
 
                                             if (sessionManager.sessions.isNotEmpty()) {
                                                 TerminalScreen(
-                                                    onBack = { isSidebarExpanded = true },
+                                                    onBack = {
+                                                        sessionManager.closeActiveSessionIfError()
+                                                        isSidebarExpanded = true
+                                                    },
                                                     onAddNewSession = { isSidebarExpanded = true },
                                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                                     isDualPaneMode = true,
@@ -300,35 +303,21 @@ class MainActivity : FragmentActivity() {
                                         }
                                     } else if (isInTerminalView && sessionManager.sessions.isNotEmpty()) {
                                         TerminalScreen(
-                                            onBack = { mainViewModel.setInTerminalView(false) },
-                                            onAddNewSession = { mainViewModel.setInTerminalView(false) },
+                                            onBack = { mainViewModel.returnFromTerminalToHostList() },
+                                            onAddNewSession = { mainViewModel.returnFromTerminalToHostList() },
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     } else {
                                         HostListScreen(
-                                            activeSessionsCount = sessionManager.sessions.size,
-                                            activeSessionSummary = sessionManager.activeSession?.let {
-                                                "${it.displayTitle} (${it.displaySubtitle})"
-                                            },
+                                            activeSessionsCount = liveSessionsCount,
+                                            activeSessionSummary = liveSessionSummary,
                                             isHostInActiveSession = { hostId ->
-                                                sessionManager.sessions.any {
-                                                    it.host.id == hostId && (
-                                                        it.connectionState is SshConnectionState.Connected ||
-                                                            it.connectionState is SshConnectionState.Connecting
-                                                        )
-                                                }
+                                                sessionManager.isHostInLiveSession(hostId)
                                             },
                                             onReturnToTerminal = {
                                                 mainViewModel.setInTerminalView(true)
                                             },
-                                            onConfirmExitAction = { keepInBackground ->
-                                                if (keepInBackground) {
-                                                    moveTaskToBack(true)
-                                                } else {
-                                                    mainViewModel.closeAllSessionsAndStopService()
-                                                    finishAffinity()
-                                                }
-                                            },
+                                            onConfirmExitAction = handleConfirmExitAction,
                                             onConnectReady = { ready ->
                                                 mainViewModel.connectResolved(ready)
                                             },

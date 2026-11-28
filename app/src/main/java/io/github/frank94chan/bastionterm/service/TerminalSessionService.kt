@@ -16,7 +16,6 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import io.github.frank94chan.bastionterm.MainActivity
-import io.github.frank94chan.bastionterm.core.network.ssh.SshConnectionState
 import io.github.frank94chan.bastionterm.feature.terminal.model.SessionRecoveryStore
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSession
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSessionManager
@@ -462,9 +461,7 @@ class TerminalSessionService : Service() {
         fun getActiveSessionsFromManager(): List<TerminalSession> {
             return try {
                 val manager = TerminalSessionManager.activeInstanceOrNull() ?: return emptyList()
-                manager.sessions.filter {
-                    it.connectionState is SshConnectionState.Connected || it.connectionState is SshConnectionState.Connecting
-                }
+                manager.getLiveSessions()
             } catch (_: Throwable) {
                 emptyList()
             }

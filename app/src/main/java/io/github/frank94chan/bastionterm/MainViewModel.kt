@@ -86,6 +86,11 @@ class MainViewModel @Inject constructor(
         _isInTerminalView.value = inTerminal
     }
 
+    fun returnFromTerminalToHostList() {
+        sessionManager.closeActiveSessionIfError()
+        _isInTerminalView.value = false
+    }
+
     fun setShowGlobalExtraKeysSheet(show: Boolean) {
         _showGlobalExtraKeysSheet.value = show
     }

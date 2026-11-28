@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -268,5 +269,42 @@ class TerminalSessionManagerTest {
         // Must focus the first newly opened session in batch order
         assertEquals(created.first().id, manager.activeSessionId)
         assertEquals(created.first(), manager.activeSession)
+    }
+
+    @Test
+    fun testLiveSessionsFilteringAndCloseActiveSessionIfErrorPreservesDisconnectedHistory() = testScope.runTest {
+        val manager = TerminalSessionManager(this)
+
+        val sDisconnected = manager.openSession(host1, identity)
+        sDisconnected.parser.feed("historical shell output\r\n")
+        sDisconnected.connectionState = SshConnectionState.Disconnected("连接已结束")
+
+        val sError = manager.openSession(host2, identity)
+        sError.connectionState = SshConnectionState.Error(RuntimeException("auth failed"))
+
+        val sLive = manager.openSession(host1.copy(id = "host-3", label = "Live"), identity)
+        sLive.connectionState = SshConnectionState.Connected(sLive.host)
+
+        // getLiveSessions 仅包含 Connected / Connecting
+        assertEquals(listOf(sLive.id), manager.getLiveSessions().map { it.id })
+        assertTrue(manager.isHostInLiveSession("host-3"))
+        assertFalse(manager.isHostInLiveSession(host1.id))
+        assertFalse(manager.isHostInLiveSession(host2.id))
+
+        // Connected 会话不会触发自动关闭
+        manager.switchTo(sLive.id)
+        assertFalse(manager.closeActiveSessionIfError())
+        assertEquals(3, manager.sessions.size)
+
+        // Error 会话在返回时应自动关闭
+        manager.switchTo(sError.id)
+        assertTrue(manager.closeActiveSessionIfError())
+        assertEquals(listOf(sDisconnected.id, sLive.id), manager.sessions.map { it.id })
+
+        // Disconnected 会话绝不自动关闭，保留其终端历史输出
+        manager.switchTo(sDisconnected.id)
+        assertFalse(manager.closeActiveSessionIfError())
+        assertEquals(2, manager.sessions.size)
+        assertTrue(sDisconnected.buffer.getAllText().contains("historical shell output"))
     }
 }
