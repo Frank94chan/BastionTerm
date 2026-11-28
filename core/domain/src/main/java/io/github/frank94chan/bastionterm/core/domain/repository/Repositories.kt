@@ -18,6 +18,8 @@ import io.github.frank94chan.bastionterm.core.model.KeyType
 import io.github.frank94chan.bastionterm.core.model.KnownHostEntry
 import io.github.frank94chan.bastionterm.core.model.PortForwardRule
 import io.github.frank94chan.bastionterm.core.model.Snippet
+import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -113,9 +115,20 @@ interface TerminalFontGateway {
 }
 
 interface VaultSyncRepository {
+    suspend fun previewVaultExport(
+        selection: VaultExportSelection,
+        highlightRules: List<HighlightRule>
+    ): VaultExportPlan
+
     suspend fun exportVaultBytes(
         masterPassword: CharArray,
-        highlightRules: List<HighlightRule>
+        highlightRules: List<HighlightRule>,
+        selection: VaultExportSelection = VaultExportSelection()
+    ): ByteArray
+
+    suspend fun packVaultPayload(
+        payload: ExportVaultPayload,
+        masterPassword: CharArray
     ): ByteArray
 
     fun shareVaultBytes(vaultBytes: ByteArray, fileName: String)

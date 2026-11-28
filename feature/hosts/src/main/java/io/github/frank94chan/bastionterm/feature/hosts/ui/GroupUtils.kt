@@ -51,3 +51,42 @@ fun getGroupCompactPath(group: HostGroup, allGroups: List<HostGroup>): String {
     val path = getGroupPath(group.id, allGroups)
     return if (path.isEmpty()) group.name else path.joinToString("/") { it.name }
 }
+
+data class GroupTreeDisplayNode(
+    val group: HostGroup,
+    val depth: Int
+)
+
+/**
+ * 将分组列表按父子层级深度优先展开，用于导出筛选树展示（对环状或孤立 parentId 具备容错兜底）。
+ */
+fun flattenGroupsHierarchically(groups: List<HostGroup>): List<GroupTreeDisplayNode> {
+    if (groups.isEmpty()) return emptyList()
+    val groupsById = groups.associateBy { it.id }
+    val childrenByParent = groups.groupBy { g ->
+        val pid = g.parentId?.takeIf { it.isNotBlank() && it != g.id && it in groupsById }
+        pid
+    }
+    val visited = HashSet<String>()
+    val result = ArrayList<GroupTreeDisplayNode>(groups.size)
+
+    fun visit(node: HostGroup, depth: Int) {
+        if (!visited.add(node.id)) return
+        result.add(GroupTreeDisplayNode(node, depth))
+        val children = childrenByParent[node.id].orEmpty().sortedBy { it.name.lowercase() }
+        for (child in children) {
+            visit(child, depth + 1)
+        }
+    }
+
+    val roots = childrenByParent[null].orEmpty().sortedBy { it.name.lowercase() }
+    for (root in roots) {
+        visit(root, 0)
+    }
+    for (g in groups) {
+        if (g.id !in visited) {
+            visit(g, 0)
+        }
+    }
+    return result
+}

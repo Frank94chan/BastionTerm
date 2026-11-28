@@ -59,113 +59,15 @@ import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
 import io.github.frank94chan.bastionterm.core.model.KeyPair
 
-import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import android.widget.Toast
 import io.github.frank94chan.bastionterm.core.model.AppVersion
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
-
-/**
- * 加密备份导出与分享对话框
- */
-@Composable
-fun ExportVaultDialog(
-    onDismiss: () -> Unit,
-    onExportToFile: (masterPassword: String) -> Unit,
-    onShare: (masterPassword: String) -> Unit
-) {
-    var masterPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    val isMatch = masterPassword.isNotEmpty() && masterPassword == confirmPassword
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.imePadding(),
-        icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("加密备份与导出 (.btvault)", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "采用 Argon2id + AES-256-GCM 工业级高强度加密打包。完整备份所有主机、分组、凭据账号、私钥密钥、代码片段与文本高亮规则。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = masterPassword,
-                    onValueChange = { masterPassword = it },
-                    label = { Text("设置主密码 (Master Password)", fontSize = 12.sp) },
-                    placeholder = { Text("请输入备份主密码", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) },
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurface),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (passwordVisible) "隐藏密码" else "显示密码"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = confirmPassword,
-                    onValueChange = { confirmPassword = it },
-                    label = { Text("确认主密码", fontSize = 12.sp) },
-                    placeholder = { Text("请再次输入主密码", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) },
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurface),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    isError = confirmPassword.isNotEmpty() && masterPassword != confirmPassword,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (confirmPassword.isNotEmpty() && masterPassword != confirmPassword) {
-                    Text("两次输入的密码不一致", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onExportToFile(masterPassword) },
-                    enabled = isMatch
-                ) {
-                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("保存到文件")
-                }
-                Button(
-                    onClick = { onShare(masterPassword) },
-                    enabled = isMatch
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("系统分享")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
-}
 
 /**
  * 加密备份解密导入主密码对话框

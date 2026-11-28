@@ -54,9 +54,13 @@ import io.github.frank94chan.bastionterm.core.model.PortForwardRule
 import io.github.frank94chan.bastionterm.core.model.SerialConfig
 import io.github.frank94chan.bastionterm.core.model.Snippet
 import io.github.frank94chan.bastionterm.core.model.UsbSerialDeviceDescriptor
+import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
 import io.github.frank94chan.bastionterm.feature.hosts.ui.AddOrEditHostViewModel
 import io.github.frank94chan.bastionterm.feature.hosts.ui.CredentialsManagementViewModel
+import io.github.frank94chan.bastionterm.feature.hosts.ui.ExportTargetAction
 import io.github.frank94chan.bastionterm.feature.hosts.ui.HostListViewModel
+import io.github.frank94chan.bastionterm.feature.hosts.ui.flattenGroupsHierarchically
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -207,10 +211,49 @@ class HostsPhase3ViewModelsTest {
         override fun setSuppressNextBackgroundLock(suppress: Boolean) { suppressed = suppress }
     }
 
-    private class FakeVaultSyncRepo : VaultSyncRepository {
-        override suspend fun exportVaultBytes(masterPassword: CharArray, highlightRules: List<HighlightRule>) =
-            byteArrayOf(0x41, 0x47, 0x59, 0x53)
-        override fun shareVaultBytes(vaultBytes: ByteArray, fileName: String) {}
+    private class FakeVaultSyncRepo(
+        private val previewPlanProvider: ((VaultExportSelection) -> VaultExportPlan)? = null
+    ) : VaultSyncRepository {
+        var packedPayloadCount = 0
+        var lastSharedFileName: String? = null
+        var lastSelectionRequested: VaultExportSelection? = null
+
+        override suspend fun previewVaultExport(
+            selection: VaultExportSelection,
+            highlightRules: List<HighlightRule>
+        ): VaultExportPlan {
+            lastSelectionRequested = selection
+            return previewPlanProvider?.invoke(selection) ?: VaultExportPlan(
+                selection = selection,
+                payload = ExportVaultPayload(
+                    exportedAt = 1L,
+                    hosts = listOf(Host(id = "h-sub", label = "SubHost", hostname = "10.0.1.5"))
+                ),
+                selectedGroupNames = listOf("Team"),
+                primaryHostCount = 1
+            )
+        }
+
+        override suspend fun exportVaultBytes(
+            masterPassword: CharArray,
+            highlightRules: List<HighlightRule>,
+            selection: VaultExportSelection
+        ): ByteArray {
+            lastSelectionRequested = selection
+            return byteArrayOf(0x42, 0x54, 0x56, 0x54)
+        }
+
+        override suspend fun packVaultPayload(
+            payload: ExportVaultPayload,
+            masterPassword: CharArray
+        ): ByteArray {
+            packedPayloadCount++
+            return byteArrayOf(0x42, 0x54, 0x56, 0x54)
+        }
+
+        override fun shareVaultBytes(vaultBytes: ByteArray, fileName: String) {
+            lastSharedFileName = fileName
+        }
         override suspend fun writeBytesToUri(uriString: String, bytes: ByteArray) {}
         override suspend fun inspectIncomingUri(uriString: String): IncomingImportPayload =
             IncomingImportPayload.SecureCrtXml(emptyList())
@@ -558,5 +601,87 @@ class HostsPhase3ViewModelsTest {
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `hostListViewModel subset export preview flow validates selection, previews, packs and saves or shares`() = runTest {
+        val hostRepo = FakeHostRepo()
+        val groupRepo = FakeGroupRepo()
+        val credRepo = FakeCredentialRepo()
+        val pfRepo = FakePortForwardRepo()
+        val snipRepo = FakeSnippetRepo()
+        val appLock = FakeAppLockRepo()
+        val settingsRepo = FakeSettingsRepo()
+        val vaultRepo = FakeVaultSyncRepo()
+        val vm = HostListViewModel(
+            observeHostsOverviewUseCase = ObserveHostsOverviewUseCase(hostRepo, groupRepo, credRepo, snipRepo, pfRepo),
+            resolveConnectionRequestUseCase = ResolveConnectionRequestUseCase(hostRepo, credRepo, pfRepo),
+            batchUpdateHostsUseCase = BatchUpdateHostsUseCase(hostRepo),
+            deleteHostsUseCase = DeleteHostsUseCase(hostRepo),
+            moveHostsToFolderUseCase = MoveHostsToFolderUseCase(hostRepo),
+            duplicateHostsUseCase = DuplicateHostsUseCase(hostRepo),
+            manageFolderUseCase = ManageFolderUseCase(groupRepo),
+            saveSnippetUseCase = SaveSnippetUseCase(snipRepo),
+            exportEncryptedVaultUseCase = ExportEncryptedVaultUseCase(vaultRepo, settingsRepo),
+            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo),
+            settingsRepository = settingsRepo,
+            appLockRepository = appLock
+        )
+
+        // 空子集应拦截并提示
+        vm.toastMessages.test {
+            vm.requestSubsetExportPreview(VaultExportSelection(exportAll = false), ExportTargetAction.SAVE_TO_FILE)
+            assertNull(vm.uiState.value.pendingExportPreview)
+            assertTrue(awaitItem().contains("分组"))
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // 有效子集 -> 生成预览 -> 取消 -> 再生成 -> 确认保存
+        val sel = VaultExportSelection(exportAll = false, selectedGroupIds = setOf("g-team"))
+        vm.requestSubsetExportPreview(sel, ExportTargetAction.SAVE_TO_FILE)
+        assertNotNull(vm.uiState.value.pendingExportPreview)
+        assertEquals(ExportTargetAction.SAVE_TO_FILE, vm.uiState.value.pendingExportPreview?.targetAction)
+
+        vm.dismissExportPreview()
+        assertNull(vm.uiState.value.pendingExportPreview)
+
+        vm.requestSubsetExportPreview(sel, ExportTargetAction.SAVE_TO_FILE)
+        var readyForSaveCalled = false
+        vm.confirmPreparedExport(
+            masterPassword = "team-password",
+            onReadyForSave = { readyForSaveCalled = true },
+            onShareDone = {}
+        )
+        assertTrue(readyForSaveCalled)
+        assertEquals(1, vaultRepo.packedPayloadCount)
+        assertTrue(vm.uiState.value.pendingExportDocument?.suggestedFileName?.startsWith("bastionterm_subset_") == true)
+        assertTrue(appLock.suppressed)
+        vm.completeExportToUri(null)
+        assertFalse(appLock.suppressed)
+
+        // 分享路径
+        vm.requestSubsetExportPreview(sel, ExportTargetAction.SHARE)
+        var shareDoneCalled = false
+        vm.confirmPreparedExport(
+            masterPassword = "team-password",
+            onReadyForSave = {},
+            onShareDone = { shareDoneCalled = true }
+        )
+        assertTrue(shareDoneCalled)
+        assertEquals(2, vaultRepo.packedPayloadCount)
+        assertTrue(vaultRepo.lastSharedFileName?.startsWith("bastionterm_subset_") == true)
+    }
+
+    @Test
+    fun `flattenGroupsHierarchically orders parent before children and survives cycles`() {
+        val rootTeam = HostGroup(id = "g-team", name = "Team", parentId = null)
+        val subProd = HostGroup(id = "g-prod", name = "Prod", parentId = "g-team")
+        val subBeta = HostGroup(id = "g-beta", name = "Alpha", parentId = "g-team")
+        val cycA = HostGroup(id = "g-a", name = "CycA", parentId = "g-b")
+        val cycB = HostGroup(id = "g-b", name = "CycB", parentId = "g-a")
+
+        val nodes = flattenGroupsHierarchically(listOf(subProd, subBeta, rootTeam, cycA, cycB))
+        assertEquals(listOf("g-team", "g-beta", "g-prod", "g-a", "g-b"), nodes.map { it.group.id })
+        assertEquals(listOf(0, 1, 1, 0, 1), nodes.map { it.depth })
     }
 }

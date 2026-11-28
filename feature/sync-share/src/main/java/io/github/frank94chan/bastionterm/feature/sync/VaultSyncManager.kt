@@ -15,6 +15,9 @@ import io.github.frank94chan.bastionterm.core.model.ExportVaultPayload
 import io.github.frank94chan.bastionterm.core.model.HighlightRule
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.HostGroup
+import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
+import io.github.frank94chan.bastionterm.core.model.VaultExportResolver
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
 import io.github.frank94chan.bastionterm.core.security.crypto.SecureVaultPacker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -166,11 +169,10 @@ internal object VaultSyncTopology {
 
 class VaultSyncManager(private val database: AppDatabase) {
 
-    suspend fun exportVaultWithMasterPassword(
-        masterPassword: CharArray,
-        cipherType: Byte = SecureVaultPacker.CIPHER_AES_GCM,
+    suspend fun buildExportPlan(
+        selection: VaultExportSelection = VaultExportSelection(),
         highlightRules: List<HighlightRule> = emptyList()
-    ): ByteArray = withContext(Dispatchers.IO) {
+    ): VaultExportPlan = withContext(Dispatchers.IO) {
         val hosts = database.hostDao().getAllHostsFlow().first().map { it.toDomain() }
         val identities = database.identityDao().getAllIdentitiesFlow().first().map { it.toDomain() }
         val keyPairs = database.keyPairDao().getAllKeyPairsFlow().first().map { it.toDomain() }
@@ -178,17 +180,32 @@ class VaultSyncManager(private val database: AppDatabase) {
         val portForwards = database.portForwardDao().getAllPortForwardsFlow().first().map { it.toDomain() }
         val snippets = database.snippetDao().getAllSnippetsFlow().first().map { it.toDomain() }
 
-        val payload = ExportVaultPayload(
-            hosts = hosts,
-            identities = identities,
-            keyPairs = keyPairs,
-            groups = groups,
-            portForwards = portForwards,
-            snippets = snippets,
-            highlightRules = highlightRules
+        VaultExportResolver.resolve(
+            selection = selection,
+            allHosts = hosts,
+            allGroups = groups,
+            allIdentities = identities,
+            allKeyPairs = keyPairs,
+            allPortForwards = portForwards,
+            allSnippets = snippets,
+            allHighlightRules = highlightRules
         )
+    }
 
-        SecureVaultPacker.pack(payload, masterPassword, cipherType)
+    fun packExportPayload(
+        payload: ExportVaultPayload,
+        masterPassword: CharArray,
+        cipherType: Byte = SecureVaultPacker.CIPHER_AES_GCM
+    ): ByteArray = SecureVaultPacker.pack(payload, masterPassword, cipherType)
+
+    suspend fun exportVaultWithMasterPassword(
+        masterPassword: CharArray,
+        cipherType: Byte = SecureVaultPacker.CIPHER_AES_GCM,
+        highlightRules: List<HighlightRule> = emptyList(),
+        selection: VaultExportSelection = VaultExportSelection()
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val plan = buildExportPlan(selection = selection, highlightRules = highlightRules)
+        packExportPayload(plan.payload, masterPassword, cipherType)
     }
 
     /**

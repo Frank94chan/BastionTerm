@@ -248,7 +248,7 @@ fun HostListScreen(
         if (currentSettings.biometricProtectSecrets && biometricGateway?.canAuthenticate() == true) {
             biometricGateway.authenticate(
                 title = "导出加密资产备份",
-                subtitle = "导出全库 .btvault 备份包需要验证您的身份",
+                subtitle = "导出 .btvault 加密备份包需要验证您的身份",
                 onSuccess = { showExportDialog = true },
                 onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
             )
@@ -1410,8 +1410,15 @@ fun HostListScreen(
     // 安全加密导出与分享对话框
     if (showExportDialog) {
         ExportVaultDialog(
-            onDismiss = { showExportDialog = false },
-            onExportToFile = { masterPassword ->
+            groups = domainGroups,
+            hosts = domainHosts,
+            pendingPreview = uiState.pendingExportPreview,
+            isExporting = uiState.isExportingVault,
+            onDismiss = {
+                viewModel.dismissExportPreview()
+                showExportDialog = false
+            },
+            onExportAllToFile = { masterPassword ->
                 viewModel.exportVaultForSave(masterPassword) {
                     showExportDialog = false
                     val fileName = viewModel.uiState.value.pendingExportDocument?.suggestedFileName
@@ -1419,10 +1426,28 @@ fun HostListScreen(
                     exportDocLauncher.launch(fileName)
                 }
             },
-            onShare = { masterPassword ->
+            onShareAll = { masterPassword ->
                 viewModel.shareExportedVault(masterPassword) {
                     showExportDialog = false
                 }
+            },
+            onRequestSubsetPreview = { selection, targetAction ->
+                viewModel.requestSubsetExportPreview(selection, targetAction)
+            },
+            onDismissPreview = { viewModel.dismissExportPreview() },
+            onConfirmSubsetExport = { masterPassword ->
+                viewModel.confirmPreparedExport(
+                    masterPassword = masterPassword,
+                    onReadyForSave = {
+                        showExportDialog = false
+                        val fileName = viewModel.uiState.value.pendingExportDocument?.suggestedFileName
+                            ?: "bastionterm_subset.btvault"
+                        exportDocLauncher.launch(fileName)
+                    },
+                    onShareDone = {
+                        showExportDialog = false
+                    }
+                )
             }
         )
     }

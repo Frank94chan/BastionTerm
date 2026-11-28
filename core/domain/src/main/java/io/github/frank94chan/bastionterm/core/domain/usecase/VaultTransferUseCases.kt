@@ -7,16 +7,39 @@ import io.github.frank94chan.bastionterm.core.model.ExportVaultPayload
 import io.github.frank94chan.bastionterm.core.model.ImportConflictStrategy
 import io.github.frank94chan.bastionterm.core.model.ImportResult
 import io.github.frank94chan.bastionterm.core.model.ImportedSessionItem
+import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
 import javax.inject.Inject
 
 class ExportEncryptedVaultUseCase @Inject constructor(
     private val vaultSyncRepository: VaultSyncRepository,
     private val settingsRepository: SettingsRepository
 ) {
-    suspend fun exportBytes(masterPassword: CharArray): ByteArray {
+    suspend fun previewExport(selection: VaultExportSelection): VaultExportPlan {
+        return vaultSyncRepository.previewVaultExport(
+            selection = selection,
+            highlightRules = settingsRepository.getHighlightRules()
+        )
+    }
+
+    suspend fun exportBytes(
+        masterPassword: CharArray,
+        selection: VaultExportSelection = VaultExportSelection()
+    ): ByteArray {
         return vaultSyncRepository.exportVaultBytes(
             masterPassword = masterPassword,
-            highlightRules = settingsRepository.getHighlightRules()
+            highlightRules = settingsRepository.getHighlightRules(),
+            selection = selection
+        )
+    }
+
+    suspend fun packPreparedPayload(
+        payload: ExportVaultPayload,
+        masterPassword: CharArray
+    ): ByteArray {
+        return vaultSyncRepository.packVaultPayload(
+            payload = payload,
+            masterPassword = masterPassword
         )
     }
 

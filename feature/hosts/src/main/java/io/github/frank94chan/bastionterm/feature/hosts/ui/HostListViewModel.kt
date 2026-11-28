@@ -2,6 +2,7 @@ package io.github.frank94chan.bastionterm.feature.hosts.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.frank94chan.bastionterm.core.common.SecurityUtils
 import io.github.frank94chan.bastionterm.core.domain.model.ConnectionResolution
 import io.github.frank94chan.bastionterm.core.domain.model.HostsOverviewSnapshot
 import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
@@ -25,6 +26,8 @@ import io.github.frank94chan.bastionterm.core.model.HostGroup
 import io.github.frank94chan.bastionterm.core.model.ImportConflictStrategy
 import io.github.frank94chan.bastionterm.core.model.ImportedSessionItem
 import io.github.frank94chan.bastionterm.core.model.Snippet
+import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +48,16 @@ data class PendingExportDocument(
     val bytes: ByteArray
 )
 
+enum class ExportTargetAction {
+    SAVE_TO_FILE,
+    SHARE
+}
+
+data class PendingVaultExportPreview(
+    val plan: VaultExportPlan,
+    val targetAction: ExportTargetAction
+)
+
 data class BatchPasswordProgress(
     val currentIndex: Int,
     val totalPrompts: Int,
@@ -62,6 +75,8 @@ data class HostListUiState(
     val pendingImportVault: IncomingImportPayload.EncryptedVault? = null,
     val isImportingVault: Boolean = false,
     val importVaultErrorMessage: String? = null,
+    val isExportingVault: Boolean = false,
+    val pendingExportPreview: PendingVaultExportPreview? = null,
     val pendingExportDocument: PendingExportDocument? = null
 )
 
@@ -504,20 +519,137 @@ class HostListViewModel @Inject constructor(
         }
     }
 
-    fun exportVaultForSave(masterPassword: String, onReady: () -> Unit) {
+    private fun buildExportFileName(selection: VaultExportSelection): String {
+        val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+        val prefix = if (selection.exportAll) "bastionterm_backup_" else "bastionterm_subset_"
+        return "${prefix}${sdf.format(Date())}.btvault"
+    }
+
+    private suspend fun packWithWipedPassword(
+        masterPassword: String,
+        block: suspend (CharArray) -> ByteArray
+    ): ByteArray {
+        val chars = masterPassword.toCharArray()
+        return try {
+            block(chars)
+        } finally {
+            SecurityUtils.wipe(chars)
+        }
+    }
+
+    fun requestSubsetExportPreview(
+        selection: VaultExportSelection,
+        targetAction: ExportTargetAction
+    ) {
+        if (selection.isSubsetSelectionEmpty) {
+            viewModelScope.launch {
+                _toastMessages.send("请至少选择一个导出分组或未分组主机")
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching {
-                val bytes = exportEncryptedVaultUseCase.exportBytes(masterPassword.toCharArray())
-                val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+                exportEncryptedVaultUseCase.previewExport(selection)
+            }.onSuccess { plan ->
+                _uiState.update {
+                    it.copy(
+                        pendingExportPreview = PendingVaultExportPreview(
+                            plan = plan,
+                            targetAction = targetAction
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _toastMessages.send("解析导出依赖失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    fun dismissExportPreview() {
+        if (_uiState.value.isExportingVault) return
+        _uiState.update { it.copy(pendingExportPreview = null) }
+    }
+
+    fun confirmPreparedExport(
+        masterPassword: String,
+        onReadyForSave: () -> Unit,
+        onShareDone: () -> Unit
+    ) {
+        val preview = _uiState.value.pendingExportPreview ?: return
+        if (_uiState.value.isExportingVault) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingVault = true) }
+            runCatching {
+                val payload = preview.plan.payload.copy(exportedAt = System.currentTimeMillis())
+                val bytes = packWithWipedPassword(masterPassword) { chars ->
+                    exportEncryptedVaultUseCase.packPreparedPayload(payload, chars)
+                }
+                val fileName = buildExportFileName(preview.plan.selection)
+                bytes to fileName
+            }.onSuccess { (bytes, fileName) ->
+                when (preview.targetAction) {
+                    ExportTargetAction.SAVE_TO_FILE -> {
+                        appLockRepository.setSuppressNextBackgroundLock(true)
+                        _uiState.update {
+                            it.copy(
+                                isExportingVault = false,
+                                pendingExportPreview = null,
+                                pendingExportDocument = PendingExportDocument(
+                                    suggestedFileName = fileName,
+                                    bytes = bytes
+                                )
+                            )
+                        }
+                        onReadyForSave()
+                    }
+                    ExportTargetAction.SHARE -> {
+                        exportEncryptedVaultUseCase.shareBytes(
+                            vaultBytes = bytes,
+                            fileName = fileName
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isExportingVault = false,
+                                pendingExportPreview = null
+                            )
+                        }
+                        onShareDone()
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExportingVault = false) }
+                _toastMessages.send("生成子集备份失败: ${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    fun exportVaultForSave(
+        masterPassword: String,
+        selection: VaultExportSelection = VaultExportSelection(),
+        onReady: () -> Unit
+    ) {
+        if (_uiState.value.isExportingVault) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingVault = true) }
+            runCatching {
+                val bytes = packWithWipedPassword(masterPassword) { chars ->
+                    exportEncryptedVaultUseCase.exportBytes(chars, selection)
+                }
                 PendingExportDocument(
-                    suggestedFileName = "bastionterm_backup_${sdf.format(Date())}.btvault",
+                    suggestedFileName = buildExportFileName(selection),
                     bytes = bytes
                 )
             }.onSuccess { doc ->
                 appLockRepository.setSuppressNextBackgroundLock(true)
-                _uiState.update { it.copy(pendingExportDocument = doc) }
+                _uiState.update {
+                    it.copy(
+                        isExportingVault = false,
+                        pendingExportDocument = doc
+                    )
+                }
                 onReady()
             }.onFailure { err ->
+                _uiState.update { it.copy(isExportingVault = false) }
                 _toastMessages.send("生成备份失败: ${err.localizedMessage ?: err.message}")
             }
         }
@@ -539,18 +671,27 @@ class HostListViewModel @Inject constructor(
         }
     }
 
-    fun shareExportedVault(masterPassword: String, onDone: () -> Unit) {
+    fun shareExportedVault(
+        masterPassword: String,
+        selection: VaultExportSelection = VaultExportSelection(),
+        onDone: () -> Unit
+    ) {
+        if (_uiState.value.isExportingVault) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isExportingVault = true) }
             runCatching {
-                val bytes = exportEncryptedVaultUseCase.exportBytes(masterPassword.toCharArray())
-                val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+                val bytes = packWithWipedPassword(masterPassword) { chars ->
+                    exportEncryptedVaultUseCase.exportBytes(chars, selection)
+                }
                 exportEncryptedVaultUseCase.shareBytes(
                     vaultBytes = bytes,
-                    fileName = "bastionterm_backup_${sdf.format(Date())}.btvault"
+                    fileName = buildExportFileName(selection)
                 )
             }.onSuccess {
+                _uiState.update { it.copy(isExportingVault = false) }
                 onDone()
             }.onFailure { err ->
+                _uiState.update { it.copy(isExportingVault = false) }
                 _toastMessages.send("分享备份失败: ${err.localizedMessage ?: err.message}")
             }
         }

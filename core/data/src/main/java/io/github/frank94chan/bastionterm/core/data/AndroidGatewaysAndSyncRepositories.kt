@@ -26,6 +26,8 @@ import io.github.frank94chan.bastionterm.core.model.ImportedSessionItem
 import io.github.frank94chan.bastionterm.core.model.KeyPair
 import io.github.frank94chan.bastionterm.core.model.KeyType
 import io.github.frank94chan.bastionterm.core.model.KnownHostEntry
+import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
 import io.github.frank94chan.bastionterm.core.network.ssh.KnownHostsManager
 import io.github.frank94chan.bastionterm.core.security.crypto.KeyGeneratorHelper
 import io.github.frank94chan.bastionterm.feature.sync.ShareDispatcher
@@ -133,14 +135,38 @@ class AndroidVaultSyncRepository @Inject constructor(
         private const val MAX_IMPORT_VAULT_BYTES = 64 * 1024 * 1024
     }
 
+    override suspend fun previewVaultExport(
+        selection: VaultExportSelection,
+        highlightRules: List<HighlightRule>
+    ): VaultExportPlan = withContext(ioDispatcher) {
+        val db = coordinator.requireDatabase()
+        VaultSyncManager(db).buildExportPlan(
+            selection = selection,
+            highlightRules = highlightRules
+        )
+    }
+
     override suspend fun exportVaultBytes(
         masterPassword: CharArray,
-        highlightRules: List<HighlightRule>
+        highlightRules: List<HighlightRule>,
+        selection: VaultExportSelection
     ): ByteArray = withContext(ioDispatcher) {
         val db = coordinator.requireDatabase()
         VaultSyncManager(db).exportVaultWithMasterPassword(
             masterPassword = masterPassword,
-            highlightRules = highlightRules
+            highlightRules = highlightRules,
+            selection = selection
+        )
+    }
+
+    override suspend fun packVaultPayload(
+        payload: ExportVaultPayload,
+        masterPassword: CharArray
+    ): ByteArray = withContext(ioDispatcher) {
+        val db = coordinator.requireDatabase()
+        VaultSyncManager(db).packExportPayload(
+            payload = payload,
+            masterPassword = masterPassword
         )
     }
 

@@ -1,7 +1,15 @@
 package io.github.frank94chan.bastionterm.feature.sync
 
+import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.HostGroup
+import io.github.frank94chan.bastionterm.core.model.Identity
+import io.github.frank94chan.bastionterm.core.model.KeyPair
+import io.github.frank94chan.bastionterm.core.model.KeyType
+import io.github.frank94chan.bastionterm.core.model.PortForwardRule
+import io.github.frank94chan.bastionterm.core.model.VaultExportResolver
+import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.security.crypto.SecureVaultPacker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -73,5 +81,58 @@ class VaultSyncManagerTopologyTest {
         assertNull(cleanedApp.identityId)
         assertEquals("valid-group", cleanedApp.groupId)
         assertNull(cleanedApp.snippetId)
+    }
+
+    @Test
+    fun testSubsetExportPackUnpackAndImportTopologyRoundTrip() {
+        val teamParent = HostGroup(id = "g-team", name = "Team")
+        val teamSub = HostGroup(id = "g-sub", name = "Prod", parentId = "g-team")
+        val personalGroup = HostGroup(id = "g-pers", name = "Personal")
+
+        val key = KeyPair(
+            id = "k-team",
+            alias = "team-key",
+            keyType = KeyType.ED25519,
+            privateKeyOpenSsh = "PRIV",
+            publicKeyOpenSsh = "PUB",
+            fingerprintSha256 = "SHA256:t"
+        )
+        val jumpCred = Identity(id = "i-jump", title = "Jump", username = "jump", authType = AuthType.KEY, keyId = "k-team")
+        val targetCred = Identity(id = "i-target", title = "App", username = "app", authType = AuthType.PASSWORD, plainPassword = "pw")
+        val personalCred = Identity(id = "i-pers", title = "Personal", username = "me", authType = AuthType.PASSWORD, plainPassword = "secret")
+
+        val pulledJump = Host(id = "h-jump", label = "Jump", hostname = "1.2.3.4", groupId = "g-pers", identityId = "i-jump", notes = "private")
+        val appHost = Host(id = "h-app", label = "ProdApp", hostname = "10.0.1.5", groupId = "g-sub", identityId = "i-target", jumpHostId = "h-jump")
+        val personalHost = Host(id = "h-pers", label = "MyPC", hostname = "192.168.1.9", groupId = "g-pers", identityId = "i-pers")
+        val pfApp = PortForwardRule(id = "pf1", hostId = "h-app", name = "DB", bindPort = 5432, targetPort = 5432)
+
+        val plan = VaultExportResolver.resolve(
+            selection = VaultExportSelection(exportAll = false, selectedGroupIds = setOf("g-sub")),
+            allHosts = listOf(appHost, pulledJump, personalHost),
+            allGroups = listOf(teamSub, teamParent, personalGroup),
+            allIdentities = listOf(jumpCred, targetCred, personalCred),
+            allKeyPairs = listOf(key),
+            allPortForwards = listOf(pfApp),
+            allSnippets = emptyList(),
+            allHighlightRules = emptyList()
+        )
+
+        val encryptedBytes = SecureVaultPacker.pack(plan.payload, "team-master-pass".toCharArray())
+        val unpacked = SecureVaultPacker.unpack(encryptedBytes, "team-master-pass".toCharArray())
+
+        val sortedGroups = VaultSyncTopology.sortGroupsTopologically(unpacked.groups)
+        assertEquals(listOf("g-team", "g-sub"), sortedGroups.map { it.id })
+
+        val sortedHosts = VaultSyncTopology.sortHostsTopologically(
+            hosts = unpacked.hosts,
+            validIdentityIds = unpacked.identities.map { it.id }.toSet(),
+            validGroupIds = sortedGroups.map { it.id }.toSet(),
+            validSnippetIds = unpacked.snippets.map { it.id }.toSet()
+        )
+        assertEquals(listOf("h-jump", "h-app"), sortedHosts.map { it.id })
+        assertNull(sortedHosts.first().groupId)
+        assertEquals("", sortedHosts.first().notes)
+        assertEquals("g-sub", sortedHosts.last().groupId)
+        assertEquals(listOf("pf1"), unpacked.portForwards.map { it.id })
     }
 }
