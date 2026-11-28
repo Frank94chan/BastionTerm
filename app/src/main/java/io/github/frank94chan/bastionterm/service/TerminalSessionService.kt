@@ -12,7 +12,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import io.github.frank94chan.bastionterm.MainActivity
@@ -57,68 +59,50 @@ class TerminalSessionService : Service() {
         createNotificationChannel()
         acquireLocks()
         registerNetworkCallback()
-
-        // 关键防御：在 onCreate 中立即建立前台绑定契约
-        val initialCount = if (activeSessionCount > 0) activeSessionCount else (if (lastActiveCount > 0) lastActiveCount else 1)
-        val initialSummary = if (activeSummary.isNotBlank()) activeSummary else (if (lastActiveSummary.isNotBlank()) lastActiveSummary else "BastionTerm 终端长连接就绪")
-        safeStartForeground(buildNotification(initialCount, initialSummary))
+        coordinator.onServiceCreated(buildServiceHostAdapter(this))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 动态检查并续期唤醒锁
         acquireLocks()
+        val adapter = buildServiceHostAdapter(this)
 
-        // 处理显式停止指令 (MED-A01)
         if (intent?.action == ACTION_STOP) {
-            stopForegroundService()
-            return START_NOT_STICKY
+            val disposition = coordinator.onStopActionStartCommand(startId, adapter)
+            return if (disposition == StartCommandOutcome.KEEP_RUNNING) START_STICKY else START_NOT_STICKY
         }
 
-        // 处理系统低内存杀进程 (LMKD Process Death) 后的 START_STICKY 重建场景 (HIGH-A03)
         if (intent == null) {
             val recoverableSnapshots = SessionRecoveryStore.loadSnapshots(this)
-            if (recoverableSnapshots.isNotEmpty()) {
-                val recoveredCount = recoverableSnapshots.size
-                val recoveredSummary = "${recoverableSnapshots.first().hostLabel} 等 $recoveredCount 个会话待自愈"
-                activeSessionCount = recoveredCount
-                activeSummary = recoveredSummary
-                lastActiveCount = recoveredCount
-                lastActiveSummary = recoveredSummary
-
-                val recoveryNotification = buildNotification(recoveredCount, recoveredSummary)
-                safeStartForeground(recoveryNotification)
-                return START_STICKY
+            val recoveredCount = recoverableSnapshots.size
+            val recoveredSummary = if (recoveredCount > 0) {
+                "${recoverableSnapshots.first().hostLabel} 等 $recoveredCount 个会话待自愈"
             } else {
-                stopForegroundService()
-                return START_NOT_STICKY
+                ""
             }
-        }
-
-        val sessionCount = intent.getIntExtra(EXTRA_SESSION_COUNT, 0)
-        val summary = intent.getStringExtra(EXTRA_SESSION_SUMMARY) ?: ""
-
-        if (sessionCount <= 0) {
-            stopForegroundService()
+            val disposition = coordinator.onRecoveryStartCommand(
+                startId = startId,
+                recoveredCount = recoveredCount,
+                recoveredSummary = recoveredSummary,
+                adapter = adapter
+            )
+            if (disposition == StartCommandOutcome.KEEP_RUNNING) {
+                ensureKeepAliveScheduler()
+                return START_STICKY
+            }
             return START_NOT_STICKY
         }
 
-        activeSessionCount = sessionCount
-        activeSummary = summary
-        lastActiveCount = sessionCount
-        lastActiveSummary = summary
-
-        val notification = buildNotification(sessionCount, summary)
-        safeStartForeground(notification)
-        ensureKeepAliveScheduler()
-
-        val notificationManager = getSystemService(NotificationManager::class.java)
-        notificationManager?.notify(NOTIFICATION_ID, notification)
-
-        return START_STICKY
+        val disposition = coordinator.onStartCommand(startId, adapter)
+        return if (disposition == StartCommandOutcome.KEEP_RUNNING) {
+            ensureKeepAliveScheduler()
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
-    private fun safeStartForeground(notification: Notification) {
-        try {
+    private fun safeStartForeground(notification: Notification): Boolean {
+        return try {
             // Android 16+ (API 36+) 独占 specialUse 前台服务类型
             startForeground(
                 NOTIFICATION_ID,
@@ -126,16 +110,40 @@ class TerminalSessionService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
             isForegroundActive = true
+            true
         } catch (e: Throwable) {
-            // HIGH-A02: 契约失败防御自救，尝试普通 startForeground，若仍然失败立即 stopSelf() 杜绝 5 秒 ANR/Crash
+            // HIGH-A02: 契约失败防御自救，尝试普通 startForeground，若仍然失败则返回 false 交由外层记录异常并止损
             try {
                 startForeground(NOTIFICATION_ID, notification)
                 isForegroundActive = true
+                true
             } catch (fatalErr: Throwable) {
-                android.util.Log.e("TerminalSessionService", "Failed to startForeground, self-stopping to prevent ANR", fatalErr)
-                stopForegroundService()
+                android.util.Log.e("TerminalSessionService", "Failed to startForeground", fatalErr)
+                isForegroundActive = false
+                false
             }
         }
+    }
+
+    private fun applyForegroundNotification(sessionCount: Int, summary: String): Boolean {
+        val safeCount = sessionCount.coerceAtLeast(1)
+        activeSessionCount = safeCount
+        activeSummary = summary
+        lastActiveCount = safeCount
+        lastActiveSummary = summary
+        return safeStartForeground(buildNotification(safeCount, summary))
+    }
+
+    private fun updateActiveNotificationInPlace(sessionCount: Int, summary: String) {
+        acquireLocks()
+        ensureKeepAliveScheduler()
+        activeSessionCount = sessionCount
+        activeSummary = summary
+        lastActiveCount = sessionCount
+        lastActiveSummary = summary
+        val notification = buildNotification(sessionCount, summary)
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        notificationManager?.notify(NOTIFICATION_ID, notification)
     }
 
     /**
@@ -144,10 +152,13 @@ class TerminalSessionService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         try {
             android.util.Log.w("TerminalSessionService", "Foreground service timed out for fgsType: $fgsType, gracefully stopping.")
+            coordinator.markForegroundClearedExternally()
             stopKeepAliveScheduler()
+            unregisterNetworkCallback()
             releaseLocks()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
+            isForegroundActive = false
+            stopSelfResult(startId)
         } catch (t: Throwable) {
             android.util.Log.e("TerminalSessionService", "Error during onTimeout handling", t)
         }
@@ -403,7 +414,7 @@ class TerminalSessionService : Service() {
         }
     }
 
-    fun stopForegroundService() {
+    fun stopForegroundService(targetStartId: Int? = null) {
         stopKeepAliveScheduler()
         unregisterNetworkCallback()
         releaseLocks()
@@ -415,13 +426,18 @@ class TerminalSessionService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForegroundActive = false
         }
-        stopSelf()
+        if (targetStartId != null) {
+            stopSelfResult(targetStartId)
+        } else {
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
         if (instance == this) {
             instance = null
         }
+        coordinator.onServiceDestroyed()
         stopKeepAliveScheduler()
         unregisterNetworkCallback()
         releaseLocks()
@@ -485,36 +501,69 @@ class TerminalSessionService : Service() {
             }
         }
 
-        fun start(context: Context, sessionCount: Int, summary: String = "") {
-            lastActiveCount = sessionCount
-            lastActiveSummary = summary
-            try {
-                val intent = Intent(context, TerminalSessionService::class.java).apply {
-                    action = ACTION_UPDATE
-                    putExtra(EXTRA_SESSION_COUNT, sessionCount)
-                    putExtra(EXTRA_SESSION_SUMMARY, summary)
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val coordinator = ForegroundServiceLifecycleCoordinator()
+
+        private fun runOnMainThread(action: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action()
+            } else {
+                mainHandler.post(action)
+            }
+        }
+
+        private fun buildServiceHostAdapter(context: Context): ForegroundServiceHostAdapter {
+            val appContext = context.applicationContext
+            return object : ForegroundServiceHostAdapter {
+                override fun requestPlatformStartForegroundService(sessionCount: Int, summary: String): Boolean {
+                    return try {
+                        val intent = Intent(appContext, TerminalSessionService::class.java).apply {
+                            action = ACTION_UPDATE
+                            putExtra(EXTRA_SESSION_COUNT, sessionCount)
+                            putExtra(EXTRA_SESSION_SUMMARY, summary)
+                        }
+                        appContext.startForegroundService(intent)
+                        true
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        false
+                    }
                 }
-                context.startForegroundService(intent)
-            } catch (e: Exception) {
-                e.printStackTrace()
+
+                override fun ensureForegroundContract(sessionCount: Int, summary: String): Boolean {
+                    return instance?.applyForegroundNotification(sessionCount, summary) ?: false
+                }
+
+                override fun updateNotificationInPlace(sessionCount: Int, summary: String) {
+                    instance?.updateActiveNotificationInPlace(sessionCount, summary)
+                }
+
+                override fun performPlatformStop(lastStartId: Int?) {
+                    instance?.stopForegroundService(lastStartId)
+                }
+            }
+        }
+
+        fun start(context: Context, sessionCount: Int, summary: String = "") {
+            val appCtx = context.applicationContext
+            runOnMainThread {
+                lastActiveCount = sessionCount
+                lastActiveSummary = summary
+                coordinator.requestStart(sessionCount, summary, buildServiceHostAdapter(appCtx))
             }
         }
 
         /**
-         * 安全停止服务 (MED-A01: 杜绝使用 startService(ACTION_STOP) 导致反向拉起服务与后台崩溃)
+         * 安全停止服务：
+         * 通过 [ForegroundServiceLifecycleCoordinator] 严格保证任何在途 `startForegroundService()`
+         * 先完成 `startForeground()` 契约，绝不在未绑定前直接调用 `context.stopService()`。
          */
         fun stop(context: Context) {
-            lastActiveCount = 0
-            lastActiveSummary = ""
-            try {
-                val activeInst = instance
-                if (activeInst != null) {
-                    activeInst.stopForegroundService()
-                } else {
-                    context.stopService(Intent(context, TerminalSessionService::class.java))
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+            val appCtx = context.applicationContext
+            runOnMainThread {
+                lastActiveCount = 0
+                lastActiveSummary = ""
+                coordinator.requestStop(buildServiceHostAdapter(appCtx))
             }
         }
     }
