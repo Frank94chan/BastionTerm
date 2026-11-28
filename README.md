@@ -151,7 +151,7 @@ BastionTerm (13 Modules, Clean Architecture + Hilt 2.60.1)
 ## 🚀 快速上手与编译指南
 
 ### 1. 检出与环境准备
-确保本地已安装 JDK 25，且 Android SDK 平台已安装 API Level 36。
+确保本地已安装 **JDK 25**，且 Android SDK 已安装 **Android SDK Platform 37.1 (`platforms;android-37.1`)** 与 **Build-Tools 36.0.0**（用于 `compileSdk = 37.1` 编译，运行时要求 Android 16+ / API 36+）。
 
 ```bash
 git clone https://github.com/Frank94Chan/BastionTerm.git
