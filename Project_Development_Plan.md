@@ -210,3 +210,16 @@ graph TD
 ### Phase 5+ 远期展望
 1. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。
 2. **硬件安全密钥 (FIDO2 / PIV / YubiKey NFC/USB) SSH 硬件签名扩展**：支持无需导出私钥的硬件安全令牌 SSH 认证与主机指纹签章。
+3. **UI 与平台 API 现代化清理（Compose BOM `2026.11.01` / Material 3 `1.5.0` / `compileSdk 37.1` 弃用迁移）**：
+   以下编译期软弃用告警（`w:`）在 `v0.1.0` 阶段暂保持稳定不改动，待后续版本集中迁移并完成真机交互回归测试：
+   - **`TextFieldState` / `OutputTransformation` / `OutlinedSecureTextField` 迁移**（替换旧 `String`/`TextFieldValue` 重载与 `VisualTransformation`/`PasswordVisualTransformation`）：
+     - `:feature:hosts`：`AddOrEditHostDialog.kt`（L807 密码框，需兼顾共享凭据只读联动）、`CredentialsManagementDialog.kt`（L1023、L1310，需兼顾 `BiometricPrompt` 解锁明文查看）、`HostMiscDialogs.kt`（L113、L135、L208、L361，主密码与确认框联动）、`HostListScreen.kt`（L131 清理未使用的 `PasswordVisualTransformation` 导入）；
+     - `:feature:terminal`：`TerminalScreen.kt`（L1480 认证密码框、L1635 搜索框）、`TerminalBufferEditorDialog.kt`（L167、L185 `TransformedText`/`OffsetMapping` 搜索高亮，L505 查找框，L767 富文本主编辑器，需重点回归搜索着色与 `TextRange` 光标跳转）。
+   - **Material 3 `1.5.0` `SliderState` 迁移**（替换 `Slider(value, onValueChange, ...)`，需妥善处理外部联动与防回环）：
+     - `:feature:hosts`：`AddOrEditHostDialog.kt`（L1579、L1617、L1728 字号/列宽双向联动与保活间隔）、`BatchEditHostsDialog.kt`（L903、L935、L1026）、`GlobalSettingsDialog.kt`（L407、L481）；
+     - `:feature:terminal`：`TerminalScreen.kt`（L1367、L1383、L1428）。
+   - **Material 3 `1.5.0` `rememberBottomSheetState` 迁移**（替换 `rememberModalBottomSheetState(..., skipPartiallyExpanded = true)`）：
+     - `:feature:terminal`：`BatchCommandBottomSheet.kt`（L100）、`ExtraKeysCustomizationSheet.kt`（L82）、`SessionOverviewSheet.kt`（L74）、`TerminalContextMenuSheet.kt`（L67）、`TerminalPortForwardSheet.kt`（L79）；另清理 `TerminalScreen.kt`（L74）对应导入。
+   - **图标与输入法软弃用收敛**：
+     - `:feature:terminal`：`SftpFileManagerDialog.kt`（L37、L582 将 `Icons.Filled.InsertDriveFile` 迁移至 `Icons.AutoMirrored.Filled.InsertDriveFile`）；
+     - `:feature:terminal`：`BatchCommandBottomSheet.kt`（L554）与 `TerminalView.kt`（L1474）的 `InputMethodManager.SHOW_IMPLICIT` 统一收敛为 `0` 或纯 `WindowInsetsController.show(WindowInsets.Type.ime())`。
