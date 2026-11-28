@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import androidx.room.withTransaction
 import io.github.frank94chan.bastionterm.core.database.AppDatabase
 import io.github.frank94chan.bastionterm.core.database.entity.HostEntity
 import io.github.frank94chan.bastionterm.core.database.entity.HostGroupEntity
@@ -11,13 +12,20 @@ import io.github.frank94chan.bastionterm.core.database.entity.IdentityEntity
 import io.github.frank94chan.bastionterm.core.database.entity.KeyPairEntity
 import io.github.frank94chan.bastionterm.core.database.entity.PortForwardEntity
 import io.github.frank94chan.bastionterm.core.database.entity.SnippetEntity
+import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.ExportVaultPayload
 import io.github.frank94chan.bastionterm.core.model.HighlightRule
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.HostGroup
+import io.github.frank94chan.bastionterm.core.model.ImportConflictStrategy
+import io.github.frank94chan.bastionterm.core.model.LocalVaultSnapshot
+import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
 import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
 import io.github.frank94chan.bastionterm.core.model.VaultExportResolver
 import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.model.VaultImportPreview
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolution
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolver
 import io.github.frank94chan.bastionterm.core.security.crypto.SecureVaultPacker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -171,7 +179,8 @@ class VaultSyncManager(private val database: AppDatabase) {
 
     suspend fun buildExportPlan(
         selection: VaultExportSelection = VaultExportSelection(),
-        highlightRules: List<HighlightRule> = emptyList()
+        highlightRules: List<HighlightRule> = emptyList(),
+        appSettings: AppSettings? = null
     ): VaultExportPlan = withContext(Dispatchers.IO) {
         val hosts = database.hostDao().getAllHostsFlow().first().map { it.toDomain() }
         val identities = database.identityDao().getAllIdentitiesFlow().first().map { it.toDomain() }
@@ -188,7 +197,8 @@ class VaultSyncManager(private val database: AppDatabase) {
             allKeyPairs = keyPairs,
             allPortForwards = portForwards,
             allSnippets = snippets,
-            allHighlightRules = highlightRules
+            allHighlightRules = highlightRules,
+            appSettings = appSettings
         )
     }
 
@@ -202,47 +212,71 @@ class VaultSyncManager(private val database: AppDatabase) {
         masterPassword: CharArray,
         cipherType: Byte = SecureVaultPacker.CIPHER_AES_GCM,
         highlightRules: List<HighlightRule> = emptyList(),
-        selection: VaultExportSelection = VaultExportSelection()
+        selection: VaultExportSelection = VaultExportSelection(),
+        appSettings: AppSettings? = null
     ): ByteArray = withContext(Dispatchers.IO) {
-        val plan = buildExportPlan(selection = selection, highlightRules = highlightRules)
+        val plan = buildExportPlan(
+            selection = selection,
+            highlightRules = highlightRules,
+            appSettings = appSettings
+        )
         packExportPayload(plan.payload, masterPassword, cipherType)
     }
 
     /**
-     * 导入 .btvault 加密包，按严谨外键依赖与树形拓扑顺序事务化落库：
-     * KeyPairs -> Identities -> Snippets -> Groups (拓扑) -> Hosts (拓扑) -> PortForwards
+     * 解密 `.btvault` 加密包并基于本地数据库现状构建非敏感冲突与配置摘要预览，暂不落库。
      */
-    suspend fun importVaultWithMasterPassword(
+    suspend fun inspectEncryptedVault(
+        fileName: String,
         vaultBytes: ByteArray,
-        masterPassword: CharArray
-    ): ExportVaultPayload = withContext(Dispatchers.IO) {
+        masterPassword: CharArray,
+        existingHighlightRules: List<HighlightRule> = emptyList(),
+        canUseBiometricOrDeviceCredential: Boolean = true,
+        availableFontNames: Set<String> = setOf(TerminalFontDefaults.SYSTEM_MONOSPACE)
+    ): Pair<ExportVaultPayload, VaultImportPreview> = withContext(Dispatchers.IO) {
         val payload = SecureVaultPacker.unpack(vaultBytes, masterPassword)
-
-        val existingKeyIds = database.keyPairDao().getAllKeyPairsFlow().first().map { it.id }.toSet()
-        val existingIdentityIds = database.identityDao().getAllIdentitiesFlow().first().map { it.id }.toSet()
-        val existingSnippetIds = database.snippetDao().getAllSnippetsFlow().first().map { it.id }.toSet()
-        val existingGroupIds = database.hostGroupDao().getAllGroupsFlow().first().map { it.id }.toSet()
-        val existingHostIds = database.hostDao().getAllHostsFlow().first().map { it.id }.toSet()
-
-        val allKeyIds = existingKeyIds + payload.keyPairs.map { it.id }
-        val allIdentityIds = existingIdentityIds + payload.identities.map { it.id }
-        val allSnippetIds = existingSnippetIds + payload.snippets.map { it.id }
-        val allGroupIds = existingGroupIds + payload.groups.map { it.id }
-
-        val sortedGroups = VaultSyncTopology.sortGroupsTopologically(payload.groups, existingGroupIds)
-        val sortedHosts = VaultSyncTopology.sortHostsTopologically(
-            hosts = payload.hosts,
-            existingHostIds = existingHostIds,
-            validIdentityIds = allIdentityIds,
-            validGroupIds = allGroupIds,
-            validSnippetIds = allSnippetIds
+        val localSnapshot = loadLocalVaultSnapshot(existingHighlightRules)
+        val preview = VaultImportResolver.preview(
+            fileName = fileName,
+            payload = payload,
+            local = localSnapshot,
+            canUseBiometricOrDeviceCredential = canUseBiometricOrDeviceCredential,
+            availableFontNames = availableFontNames
         )
-        val allHostIds = existingHostIds + sortedHosts.map { it.id }
-        val validPortForwards = payload.portForwards.filter { it.hostId in allHostIds }
+        payload to preview
+    }
 
-        database.runInTransaction {
-            if (payload.keyPairs.isNotEmpty()) {
-                database.keyPairDao().insertKeyPairs(payload.keyPairs.map {
+    /**
+     * 按选定冲突策略将已解密的 `.btvault` 载荷按外键拓扑顺序原子化写入数据库。
+     */
+    suspend fun importPreparedVault(
+        payload: ExportVaultPayload,
+        strategy: ImportConflictStrategy = ImportConflictStrategy.OVERWRITE,
+        existingHighlightRules: List<HighlightRule> = emptyList()
+    ): VaultImportResolution = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val localSnapshot = loadLocalVaultSnapshot(existingHighlightRules)
+            val resolution = VaultImportResolver.resolve(
+                payload = payload,
+                local = localSnapshot,
+                existingHighlightRules = existingHighlightRules,
+                strategy = strategy
+            )
+
+            val sortedGroups = VaultSyncTopology.sortGroupsTopologically(
+                groups = resolution.groupsToUpsert,
+                existingGroupIds = localSnapshot.groupIds
+            )
+            val sortedHosts = VaultSyncTopology.sortHostsTopologically(
+                hosts = resolution.hostsToUpsert,
+                existingHostIds = localSnapshot.hostIds,
+                validIdentityIds = resolution.allValidIdentityIds,
+                validGroupIds = resolution.allValidGroupIds,
+                validSnippetIds = resolution.allValidSnippetIds
+            )
+
+            if (resolution.keyPairsToUpsert.isNotEmpty()) {
+                database.keyPairDao().insertKeyPairs(resolution.keyPairsToUpsert.map {
                     KeyPairEntity(
                         it.id,
                         it.alias,
@@ -255,9 +289,9 @@ class VaultSyncManager(private val database: AppDatabase) {
                     )
                 })
             }
-            if (payload.identities.isNotEmpty()) {
-                database.identityDao().insertIdentities(payload.identities.map {
-                    val safeKeyId = it.keyId?.takeIf { kid -> kid in allKeyIds }
+            if (resolution.identitiesToUpsert.isNotEmpty()) {
+                database.identityDao().insertIdentities(resolution.identitiesToUpsert.map {
+                    val safeKeyId = it.keyId?.takeIf { kid -> kid in resolution.allValidKeyIds }
                     IdentityEntity(
                         it.id,
                         it.title,
@@ -270,8 +304,8 @@ class VaultSyncManager(private val database: AppDatabase) {
                     )
                 })
             }
-            if (payload.snippets.isNotEmpty()) {
-                database.snippetDao().insertSnippets(payload.snippets.map { SnippetEntity.fromDomain(it) })
+            if (resolution.snippetsToUpsert.isNotEmpty()) {
+                database.snippetDao().insertSnippets(resolution.snippetsToUpsert.map { SnippetEntity.fromDomain(it) })
             }
             if (sortedGroups.isNotEmpty()) {
                 database.hostGroupDao().insertGroups(sortedGroups.map { HostGroupEntity.fromDomain(it) })
@@ -279,11 +313,54 @@ class VaultSyncManager(private val database: AppDatabase) {
             if (sortedHosts.isNotEmpty()) {
                 database.hostDao().insertHosts(sortedHosts.map { HostEntity.fromDomain(it) })
             }
-            if (validPortForwards.isNotEmpty()) {
-                database.portForwardDao().insertPortForwards(validPortForwards.map { PortForwardEntity.fromDomain(it) })
+            if (resolution.portForwardsToUpsert.isNotEmpty()) {
+                database.portForwardDao().insertPortForwards(
+                    resolution.portForwardsToUpsert.map { PortForwardEntity.fromDomain(it) }
+                )
             }
-        }
 
+            resolution
+        }
+    }
+
+    /**
+     * 一步解密并导入 .btvault 加密包（默认覆盖或按指定冲突策略落库）。
+     */
+    suspend fun importVaultWithMasterPassword(
+        vaultBytes: ByteArray,
+        masterPassword: CharArray,
+        strategy: ImportConflictStrategy = ImportConflictStrategy.OVERWRITE
+    ): ExportVaultPayload = withContext(Dispatchers.IO) {
+        val payload = SecureVaultPacker.unpack(vaultBytes, masterPassword)
+        importPreparedVault(payload = payload, strategy = strategy)
         payload
+    }
+
+    private suspend fun loadLocalVaultSnapshot(
+        existingHighlightRules: List<HighlightRule>
+    ): LocalVaultSnapshot {
+        val keys = database.keyPairDao().getAllKeyPairsFlow().first()
+        val identities = database.identityDao().getAllIdentitiesFlow().first()
+        val snippets = database.snippetDao().getAllSnippetsFlow().first()
+        val groups = database.hostGroupDao().getAllGroupsFlow().first()
+        val hosts = database.hostDao().getAllHostsFlow().first()
+        val portForwards = database.portForwardDao().getAllPortForwardsFlow().first()
+
+        return LocalVaultSnapshot(
+            hostIds = hosts.mapTo(HashSet()) { it.id },
+            groupIds = groups.mapTo(HashSet()) { it.id },
+            identityIds = identities.mapTo(HashSet()) { it.id },
+            keyPairIds = keys.mapTo(HashSet()) { it.id },
+            portForwardIds = portForwards.mapTo(HashSet()) { it.id },
+            snippetIds = snippets.mapTo(HashSet()) { it.id },
+            highlightRuleIds = existingHighlightRules.mapTo(HashSet()) { it.id },
+            usedHostLabels = hosts.mapTo(HashSet()) { it.label.trim().lowercase() },
+            usedGroupNames = groups.mapTo(HashSet()) { it.name.trim().lowercase() },
+            usedIdentityTitles = identities.mapTo(HashSet()) { it.title.trim().lowercase() },
+            usedKeyAliases = keys.mapTo(HashSet()) { it.alias.trim().lowercase() },
+            usedPortForwardNames = portForwards.mapTo(HashSet()) { it.name.trim().lowercase() },
+            usedSnippetTitles = snippets.mapTo(HashSet()) { it.title.trim().lowercase() },
+            usedHighlightRuleNames = existingHighlightRules.mapTo(HashSet()) { it.name.trim().lowercase() }
+        )
     }
 }

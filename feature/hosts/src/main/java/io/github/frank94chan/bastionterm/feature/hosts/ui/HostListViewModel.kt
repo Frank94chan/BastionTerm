@@ -6,6 +6,7 @@ import io.github.frank94chan.bastionterm.core.common.SecurityUtils
 import io.github.frank94chan.bastionterm.core.domain.model.ConnectionResolution
 import io.github.frank94chan.bastionterm.core.domain.model.HostsOverviewSnapshot
 import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
+import io.github.frank94chan.bastionterm.core.domain.model.VaultImportSummary
 import io.github.frank94chan.bastionterm.core.domain.repository.AppLockRepository
 import io.github.frank94chan.bastionterm.core.domain.repository.SettingsRepository
 import io.github.frank94chan.bastionterm.core.domain.usecase.BatchUpdateHostsUseCase
@@ -20,6 +21,7 @@ import io.github.frank94chan.bastionterm.core.domain.usecase.ResolveConnectionRe
 import io.github.frank94chan.bastionterm.core.domain.usecase.SaveSnippetUseCase
 import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.AuthType
+import io.github.frank94chan.bastionterm.core.model.ExportVaultPayload
 import io.github.frank94chan.bastionterm.core.model.HighlightRule
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.HostGroup
@@ -28,6 +30,7 @@ import io.github.frank94chan.bastionterm.core.model.ImportedSessionItem
 import io.github.frank94chan.bastionterm.core.model.Snippet
 import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
 import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.model.VaultImportPreview
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +76,7 @@ data class HostListUiState(
     val batchPasswordProgress: BatchPasswordProgress? = null,
     val parsedImportItems: List<ImportedSessionItem>? = null,
     val pendingImportVault: IncomingImportPayload.EncryptedVault? = null,
+    val pendingVaultImportPreview: VaultImportPreview? = null,
     val isImportingVault: Boolean = false,
     val importVaultErrorMessage: String? = null,
     val isExportingVault: Boolean = false,
@@ -133,6 +137,16 @@ class HostListViewModel @Inject constructor(
     }
 
     private var activeBatchQueue: BatchConnectQueue? = null
+
+    /**
+     * 解密后的 .btvault 明文载荷仅暂存于 ViewModel 私有字段中，绝不放入公开 UI State；
+     * 导入完成、取消预览或 ViewModel 销毁时立即置空释放。
+     */
+    private var pendingDecryptedVaultPayload: ExportVaultPayload? = null
+
+    override fun onCleared() {
+        pendingDecryptedVaultPayload = null
+    }
 
     fun onSearchQueryChange(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
@@ -503,11 +517,15 @@ class HostListViewModel @Inject constructor(
                 importVaultOrXmlUseCase.inspectUri(uriString)
             }.onSuccess { payload ->
                 when (payload) {
-                    is IncomingImportPayload.EncryptedVault -> _uiState.update {
-                        it.copy(
-                            pendingImportVault = payload,
-                            importVaultErrorMessage = null
-                        )
+                    is IncomingImportPayload.EncryptedVault -> {
+                        pendingDecryptedVaultPayload = null
+                        _uiState.update {
+                            it.copy(
+                                pendingImportVault = payload,
+                                pendingVaultImportPreview = null,
+                                importVaultErrorMessage = null
+                            )
+                        }
                     }
                     is IncomingImportPayload.SecureCrtXml -> _uiState.update {
                         it.copy(parsedImportItems = payload.items)
@@ -525,10 +543,10 @@ class HostListViewModel @Inject constructor(
         return "${prefix}${sdf.format(Date())}.btvault"
     }
 
-    private suspend fun packWithWipedPassword(
+    private suspend fun <T> withWipedPassword(
         masterPassword: String,
-        block: suspend (CharArray) -> ByteArray
-    ): ByteArray {
+        block: suspend (CharArray) -> T
+    ): T {
         val chars = masterPassword.toCharArray()
         return try {
             block(chars)
@@ -581,7 +599,7 @@ class HostListViewModel @Inject constructor(
             _uiState.update { it.copy(isExportingVault = true) }
             runCatching {
                 val payload = preview.plan.payload.copy(exportedAt = System.currentTimeMillis())
-                val bytes = packWithWipedPassword(masterPassword) { chars ->
+                val bytes = withWipedPassword(masterPassword) { chars ->
                     exportEncryptedVaultUseCase.packPreparedPayload(payload, chars)
                 }
                 val fileName = buildExportFileName(preview.plan.selection)
@@ -632,7 +650,7 @@ class HostListViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isExportingVault = true) }
             runCatching {
-                val bytes = packWithWipedPassword(masterPassword) { chars ->
+                val bytes = withWipedPassword(masterPassword) { chars ->
                     exportEncryptedVaultUseCase.exportBytes(chars, selection)
                 }
                 PendingExportDocument(
@@ -680,7 +698,7 @@ class HostListViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isExportingVault = true) }
             runCatching {
-                val bytes = packWithWipedPassword(masterPassword) { chars ->
+                val bytes = withWipedPassword(masterPassword) { chars ->
                     exportEncryptedVaultUseCase.exportBytes(chars, selection)
                 }
                 exportEncryptedVaultUseCase.shareBytes(
@@ -709,25 +727,27 @@ class HostListViewModel @Inject constructor(
 
     fun confirmImportVault(masterPassword: String) {
         val pending = _uiState.value.pendingImportVault ?: return
+        if (_uiState.value.isImportingVault) return
         viewModelScope.launch {
             _uiState.update { it.copy(isImportingVault = true, importVaultErrorMessage = null) }
             runCatching {
-                importVaultOrXmlUseCase.decryptAndRestoreVault(
-                    vaultBytes = pending.rawBytes,
-                    masterPassword = masterPassword.toCharArray()
-                )
-            }.onSuccess { payload ->
+                withWipedPassword(masterPassword) { chars ->
+                    importVaultOrXmlUseCase.decryptAndPreviewVault(
+                        fileName = pending.fileName,
+                        vaultBytes = pending.rawBytes,
+                        masterPassword = chars
+                    )
+                }
+            }.onSuccess { decrypted ->
+                pendingDecryptedVaultPayload = decrypted.payload
                 _uiState.update {
                     it.copy(
                         isImportingVault = false,
                         pendingImportVault = null,
-                        importVaultErrorMessage = null
+                        importVaultErrorMessage = null,
+                        pendingVaultImportPreview = decrypted.preview
                     )
                 }
-                val highlightMsg = if (payload.highlightRules.isNotEmpty()) "，${payload.highlightRules.size} 条高亮规则" else ""
-                _toastMessages.send(
-                    "成功恢复备份：已导入 ${payload.hosts.size} 台主机，${payload.groups.size} 个分组，${payload.identities.size} 个凭据，${payload.keyPairs.size} 个密钥，${payload.snippets.size} 个代码片段$highlightMsg！"
-                )
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -737,6 +757,74 @@ class HostListViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun dismissImportVaultPreview() {
+        if (_uiState.value.isImportingVault) return
+        pendingDecryptedVaultPayload = null
+        _uiState.update { it.copy(pendingVaultImportPreview = null) }
+    }
+
+    fun confirmCommitVaultImport(
+        strategy: ImportConflictStrategy,
+        applyAppSettings: Boolean
+    ) {
+        val payload = pendingDecryptedVaultPayload ?: return
+        if (_uiState.value.isImportingVault) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingVault = true) }
+            runCatching {
+                importVaultOrXmlUseCase.commitVaultImport(
+                    payload = payload,
+                    strategy = strategy,
+                    applyAppSettings = applyAppSettings
+                )
+            }.onSuccess { summary ->
+                pendingDecryptedVaultPayload = null
+                _uiState.update {
+                    it.copy(
+                        isImportingVault = false,
+                        pendingVaultImportPreview = null
+                    )
+                }
+                _toastMessages.send(formatImportSummaryMessage(summary))
+            }.onFailure { err ->
+                _uiState.update { it.copy(isImportingVault = false) }
+                _toastMessages.send("导入失败：${err.localizedMessage ?: err.message}")
+            }
+        }
+    }
+
+    private fun formatImportSummaryMessage(summary: VaultImportSummary): String {
+        val hostPart = buildList {
+            if (summary.addedHostsCount > 0) add("新增 ${summary.addedHostsCount} 台")
+            if (summary.overwrittenHostsCount > 0) add("覆盖 ${summary.overwrittenHostsCount} 台")
+            if (summary.skippedHostsCount > 0) add("跳过 ${summary.skippedHostsCount} 台")
+        }.ifEmpty { listOf("主机无变更") }.joinToString(" / ")
+
+        val extras = buildList {
+            val gCount = summary.addedGroupsCount + summary.overwrittenGroupsCount
+            if (gCount > 0) add("${gCount} 个分组")
+            val iCount = summary.addedIdentitiesCount + summary.overwrittenIdentitiesCount
+            if (iCount > 0) add("${iCount} 个凭据")
+            val kCount = summary.addedKeyPairsCount + summary.overwrittenKeyPairsCount
+            if (kCount > 0) add("${kCount} 个密钥")
+            if (summary.addedSnippetsCount > 0) add("${summary.addedSnippetsCount} 个片段")
+            val rCount = summary.addedHighlightRulesCount + summary.overwrittenHighlightRulesCount
+            if (rCount > 0) add("${rCount} 条高亮")
+        }
+        val extraText = if (extras.isNotEmpty()) "，并更新 ${extras.joinToString("、")}" else ""
+
+        val settingsText = if (summary.appliedAppSettings) {
+            val fallbacks = buildList {
+                if (summary.fellBackBiometrics) add("未检测到生物识别，已关闭应用锁")
+                if (summary.fellBackFontFrom != null) add("缺失字体已回退系统等宽")
+            }
+            if (fallbacks.isEmpty()) "；已应用全局偏好设置"
+            else "；已应用全局偏好设置（${fallbacks.joinToString("，")}）"
+        } else ""
+
+        return "导入完成：主机 $hostPart$extraText$settingsText！"
     }
 
     fun dismissImportPreview() {

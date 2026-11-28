@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -417,10 +418,11 @@ fun HostListScreen(
                         }
                         DropdownMenu(
                             expanded = showMenu,
-                            onDismissRequest = { showMenu = false }
+                            onDismissRequest = { showMenu = false },
+                            modifier = Modifier.widthIn(min = 196.dp, max = 256.dp)
                         ) {
                             DropdownMenuItem(
-                                text = { Text("新建文件夹 (分组)") },
+                                text = { MenuSingleLineLabel("新建文件夹 (分组)") },
                                 leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
@@ -429,7 +431,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("文件夹管理中心") },
+                                text = { MenuSingleLineLabel("文件夹管理中心") },
                                 leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
@@ -437,7 +439,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("凭据与私钥管理中心") },
+                                text = { MenuSingleLineLabel("凭据与私钥管理中心") },
                                 leadingIcon = { Icon(Icons.Default.Password, contentDescription = null, tint = LocalSshColors.current.accent) },
                                 onClick = {
                                     showMenu = false
@@ -445,7 +447,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("代码片段管理 (Snippets)") },
+                                text = { MenuSingleLineLabel("代码片段管理 (Snippets)") },
                                 leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, tint = LocalSshColors.current.success) },
                                 onClick = {
                                     showMenu = false
@@ -453,7 +455,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("关键词/正则文本高亮") },
+                                text = { MenuSingleLineLabel("关键词/正则文本高亮") },
                                 leadingIcon = { Icon(Icons.Default.Highlight, contentDescription = null, tint = LocalSshColors.current.warning) },
                                 onClick = {
                                     showMenu = false
@@ -461,7 +463,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("导入加密资产备份 (.btvault)") },
+                                text = { MenuSingleLineLabel("导入加密备份 (.btvault)") },
                                 leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                 onClick = {
                                     showMenu = false
@@ -469,7 +471,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("导入 XML 会话（兼容 SecureCRT 格式）") },
+                                text = { MenuSingleLineLabel("导入 XML 会话 (SecureCRT)") },
                                 leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null, tint = LocalSshColors.current.info) },
                                 onClick = {
                                     showMenu = false
@@ -477,7 +479,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("加密备份与导出 (.btvault)") },
+                                text = { MenuSingleLineLabel("加密备份与导出 (.btvault)") },
                                 leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, tint = LocalSshColors.current.warning) },
                                 onClick = {
                                     showMenu = false
@@ -485,7 +487,7 @@ fun HostListScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("全局偏好设置") },
+                                text = { MenuSingleLineLabel("全局偏好设置") },
                                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
@@ -1418,16 +1420,16 @@ fun HostListScreen(
                 viewModel.dismissExportPreview()
                 showExportDialog = false
             },
-            onExportAllToFile = { masterPassword ->
-                viewModel.exportVaultForSave(masterPassword) {
+            onExportAllToFile = { masterPassword, selection ->
+                viewModel.exportVaultForSave(masterPassword, selection) {
                     showExportDialog = false
                     val fileName = viewModel.uiState.value.pendingExportDocument?.suggestedFileName
                         ?: "bastionterm_backup.btvault"
                     exportDocLauncher.launch(fileName)
                 }
             },
-            onShareAll = { masterPassword ->
-                viewModel.shareExportedVault(masterPassword) {
+            onShareAll = { masterPassword, selection ->
+                viewModel.shareExportedVault(masterPassword, selection) {
                     showExportDialog = false
                 }
             },
@@ -1452,7 +1454,7 @@ fun HostListScreen(
         )
     }
 
-    // 加密备份解密导入对话框
+    // 加密备份解密导入对话框（第一步：输密解密并生成冲突预览）
     val pendingVault = uiState.pendingImportVault
     if (pendingVault != null) {
         ImportVaultPasswordDialog(
@@ -1462,6 +1464,19 @@ fun HostListScreen(
             onDismiss = { viewModel.dismissImportVaultDialog() },
             onConfirmImport = { masterPassword ->
                 viewModel.confirmImportVault(masterPassword)
+            }
+        )
+    }
+
+    // 加密备份冲突核验与全局偏好设置确认对话框（第二步）
+    val vaultImportPreview = uiState.pendingVaultImportPreview
+    if (vaultImportPreview != null) {
+        ImportVaultPreviewDialog(
+            preview = vaultImportPreview,
+            isCommitting = uiState.isImportingVault,
+            onDismiss = { viewModel.dismissImportVaultPreview() },
+            onConfirmImport = { strategy, applyAppSettings ->
+                viewModel.confirmCommitVaultImport(strategy, applyAppSettings)
             }
         )
     }
@@ -1533,4 +1548,13 @@ fun HostListScreen(
     if (showAboutAppDialog) {
         AboutAppDialog(onDismiss = { showAboutAppDialog = false })
     }
+}
+
+@Composable
+private fun MenuSingleLineLabel(text: String) {
+    Text(
+        text = text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }

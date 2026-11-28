@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,27 +87,32 @@ fun ExportVaultDialog(
     pendingPreview: PendingVaultExportPreview? = null,
     isExporting: Boolean = false,
     onDismiss: () -> Unit,
-    onExportAllToFile: (masterPassword: String) -> Unit,
-    onShareAll: (masterPassword: String) -> Unit,
+    onExportAllToFile: (masterPassword: String, selection: VaultExportSelection) -> Unit,
+    onShareAll: (masterPassword: String, selection: VaultExportSelection) -> Unit,
     onRequestSubsetPreview: (selection: VaultExportSelection, targetAction: ExportTargetAction) -> Unit,
     onDismissPreview: () -> Unit,
     onConfirmSubsetExport: (masterPassword: String) -> Unit
 ) {
     var exportAll by remember { mutableStateOf(true) }
+    var includeAppSettings by remember { mutableStateOf(true) }
     var selectedGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var includeUngroupedHosts by remember { mutableStateOf(false) }
     var masterPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
-    val selection = remember(exportAll, selectedGroupIds, includeUngroupedHosts) {
+    val selection = remember(exportAll, selectedGroupIds, includeUngroupedHosts, includeAppSettings) {
         if (exportAll) {
-            VaultExportSelection(exportAll = true)
+            VaultExportSelection(
+                exportAll = true,
+                includeAppSettings = includeAppSettings
+            )
         } else {
             VaultExportSelection(
                 exportAll = false,
                 selectedGroupIds = selectedGroupIds,
-                includeUngroupedHosts = includeUngroupedHosts
+                includeUngroupedHosts = includeUngroupedHosts,
+                includeAppSettings = includeAppSettings
             )
         }
     }
@@ -172,13 +178,19 @@ fun ExportVaultDialog(
                         selected = exportAll,
                         label = "全量备份 (${hosts.size})",
                         enabled = !isExporting,
-                        onClick = { exportAll = true }
+                        onClick = {
+                            exportAll = true
+                            includeAppSettings = true
+                        }
                     )
                     CompactOptionChip(
                         selected = !exportAll,
                         label = "按分组子集导出",
                         enabled = !isExporting,
-                        onClick = { exportAll = false }
+                        onClick = {
+                            exportAll = false
+                            includeAppSettings = false
+                        }
                     )
                 }
 
@@ -354,6 +366,48 @@ fun ExportVaultDialog(
                     Text("两次输入的密码不一致", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
 
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isExporting) { includeAppSettings = !includeAppSettings }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "随包备份全局偏好设置 (AppSettings)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "包含字体字号、主题、额外按键栏、防空闲与自动重连策略（全量默认开，子集默认关）",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 14.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = includeAppSettings,
+                            onCheckedChange = if (!isExporting) { checked -> includeAppSettings = checked } else null,
+                            modifier = Modifier.scale(0.8f)
+                        )
+                    }
+                }
+
                 if (isExporting) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -372,7 +426,7 @@ fun ExportVaultDialog(
                 OutlinedButton(
                     onClick = {
                         if (exportAll) {
-                            onExportAllToFile(masterPassword)
+                            onExportAllToFile(masterPassword, selection)
                         } else {
                             onRequestSubsetPreview(selection, ExportTargetAction.SAVE_TO_FILE)
                         }
@@ -390,7 +444,7 @@ fun ExportVaultDialog(
                 Button(
                     onClick = {
                         if (exportAll) {
-                            onShareAll(masterPassword)
+                            onShareAll(masterPassword, selection)
                         } else {
                             onRequestSubsetPreview(selection, ExportTargetAction.SHARE)
                         }
@@ -567,6 +621,13 @@ fun ExportPreviewDialog(
                                     text = "高亮规则 ${plan.payload.highlightRules.size} 条",
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (plan.includesAppSettings) {
+                                SingleLineBadge(
+                                    text = "含全局偏好设置",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
                         }

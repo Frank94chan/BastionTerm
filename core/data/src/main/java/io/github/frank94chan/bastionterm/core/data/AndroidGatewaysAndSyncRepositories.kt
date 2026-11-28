@@ -8,6 +8,7 @@ import androidx.core.net.toUri
 import io.github.frank94chan.bastionterm.core.common.di.IoDispatcher
 import io.github.frank94chan.bastionterm.core.common.di.KnownHostsFile
 import io.github.frank94chan.bastionterm.core.designsystem.font.TerminalFontRepository
+import io.github.frank94chan.bastionterm.core.domain.model.DecryptedVaultPackage
 import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
 import io.github.frank94chan.bastionterm.core.domain.model.ParsedPrivateKeyInfo
 import io.github.frank94chan.bastionterm.core.domain.repository.AppLockRepository
@@ -17,6 +18,7 @@ import io.github.frank94chan.bastionterm.core.domain.repository.SettingsReposito
 import io.github.frank94chan.bastionterm.core.domain.repository.TerminalFontGateway
 import io.github.frank94chan.bastionterm.core.domain.repository.VaultSyncRepository
 import io.github.frank94chan.bastionterm.core.domain.usecase.EvaluateAppLockNeedUseCase
+import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.ExportVaultPayload
 import io.github.frank94chan.bastionterm.core.model.FontOption
 import io.github.frank94chan.bastionterm.core.model.HighlightRule
@@ -28,6 +30,7 @@ import io.github.frank94chan.bastionterm.core.model.KeyType
 import io.github.frank94chan.bastionterm.core.model.KnownHostEntry
 import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
 import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolution
 import io.github.frank94chan.bastionterm.core.network.ssh.KnownHostsManager
 import io.github.frank94chan.bastionterm.core.security.crypto.KeyGeneratorHelper
 import io.github.frank94chan.bastionterm.feature.sync.ShareDispatcher
@@ -137,25 +140,29 @@ class AndroidVaultSyncRepository @Inject constructor(
 
     override suspend fun previewVaultExport(
         selection: VaultExportSelection,
-        highlightRules: List<HighlightRule>
+        highlightRules: List<HighlightRule>,
+        appSettings: AppSettings?
     ): VaultExportPlan = withContext(ioDispatcher) {
         val db = coordinator.requireDatabase()
         VaultSyncManager(db).buildExportPlan(
             selection = selection,
-            highlightRules = highlightRules
+            highlightRules = highlightRules,
+            appSettings = appSettings
         )
     }
 
     override suspend fun exportVaultBytes(
         masterPassword: CharArray,
         highlightRules: List<HighlightRule>,
-        selection: VaultExportSelection
+        selection: VaultExportSelection,
+        appSettings: AppSettings?
     ): ByteArray = withContext(ioDispatcher) {
         val db = coordinator.requireDatabase()
         VaultSyncManager(db).exportVaultWithMasterPassword(
             masterPassword = masterPassword,
             highlightRules = highlightRules,
-            selection = selection
+            selection = selection,
+            appSettings = appSettings
         )
     }
 
@@ -214,13 +221,37 @@ class AndroidVaultSyncRepository @Inject constructor(
         IncomingImportPayload.SecureCrtXml(parsed)
     }
 
-    override suspend fun decryptAndImportVault(
+    override suspend fun decryptAndPreviewVault(
+        fileName: String,
         vaultBytes: ByteArray,
         masterPassword: CharArray,
-        mergeHighlightRules: Boolean
-    ): ExportVaultPayload = withContext(ioDispatcher) {
+        existingHighlightRules: List<HighlightRule>,
+        canUseBiometricOrDeviceCredential: Boolean,
+        availableFontNames: Set<String>
+    ): DecryptedVaultPackage = withContext(ioDispatcher) {
         val db = coordinator.requireDatabase()
-        VaultSyncManager(db).importVaultWithMasterPassword(vaultBytes, masterPassword)
+        val (payload, preview) = VaultSyncManager(db).inspectEncryptedVault(
+            fileName = fileName,
+            vaultBytes = vaultBytes,
+            masterPassword = masterPassword,
+            existingHighlightRules = existingHighlightRules,
+            canUseBiometricOrDeviceCredential = canUseBiometricOrDeviceCredential,
+            availableFontNames = availableFontNames
+        )
+        DecryptedVaultPackage(payload = payload, preview = preview)
+    }
+
+    override suspend fun commitVaultImport(
+        payload: ExportVaultPayload,
+        strategy: ImportConflictStrategy,
+        existingHighlightRules: List<HighlightRule>
+    ): VaultImportResolution = withContext(ioDispatcher) {
+        val db = coordinator.requireDatabase()
+        VaultSyncManager(db).importPreparedVault(
+            payload = payload,
+            strategy = strategy,
+            existingHighlightRules = existingHighlightRules
+        )
     }
 
     override suspend fun importSecureCrtSessions(

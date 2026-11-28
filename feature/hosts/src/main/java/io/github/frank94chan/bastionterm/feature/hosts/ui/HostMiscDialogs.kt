@@ -59,107 +59,13 @@ import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
 import io.github.frank94chan.bastionterm.core.model.KeyPair
 
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
 import io.github.frank94chan.bastionterm.core.model.AppVersion
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
-
-/**
- * 加密备份解密导入主密码对话框
- */
-@Composable
-fun ImportVaultPasswordDialog(
-    fileName: String = ".btvault 备份文件",
-    isImporting: Boolean = false,
-    errorMessage: String? = null,
-    onDismiss: () -> Unit,
-    onConfirmImport: (masterPassword: String) -> Unit
-) {
-    var masterPassword by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = { if (!isImporting) onDismiss() },
-        modifier = Modifier.imePadding(),
-        icon = { Icon(Icons.Default.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("解密并恢复备份", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "检测到加密资产备份 [$fileName]。请输入导出时设置的主密码以解密并无缝合并至本地数据库。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = masterPassword,
-                    onValueChange = { masterPassword = it },
-                    label = { Text("备份主密码 (Master Password)", fontSize = 12.sp) },
-                    placeholder = { Text("请输入主密码", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) },
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurface),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    singleLine = true,
-                    enabled = !isImporting,
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (passwordVisible) "隐藏密码" else "显示密码"
-                            )
-                        }
-                    },
-                    isError = errorMessage != null,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                if (isImporting) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("正在进行 Argon2id 解密与数据校验...", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirmImport(masterPassword) },
-                enabled = masterPassword.isNotEmpty() && !isImporting
-            ) {
-                Text("解密并导入")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !isImporting
-            ) {
-                Text("取消")
-            }
-        }
-    )
-}
 
 /**
  * 未填写密码时的连接上下文

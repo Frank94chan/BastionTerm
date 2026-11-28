@@ -1,14 +1,19 @@
 package io.github.frank94chan.bastionterm.feature.sync
 
+import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.HostGroup
 import io.github.frank94chan.bastionterm.core.model.Identity
+import io.github.frank94chan.bastionterm.core.model.ImportConflictStrategy
 import io.github.frank94chan.bastionterm.core.model.KeyPair
 import io.github.frank94chan.bastionterm.core.model.KeyType
+import io.github.frank94chan.bastionterm.core.model.LocalVaultSnapshot
 import io.github.frank94chan.bastionterm.core.model.PortForwardRule
+import io.github.frank94chan.bastionterm.core.model.ThemeMode
 import io.github.frank94chan.bastionterm.core.model.VaultExportResolver
 import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolver
 import io.github.frank94chan.bastionterm.core.security.crypto.SecureVaultPacker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -134,5 +139,71 @@ class VaultSyncManagerTopologyTest {
         assertEquals("", sortedHosts.first().notes)
         assertEquals("g-sub", sortedHosts.last().groupId)
         assertEquals(listOf("pf1"), unpacked.portForwards.map { it.id })
+    }
+
+    @Test
+    fun `keep both resolution preserves valid topological order after id remapping`() {
+        val sampleSettings = AppSettings(themeMode = ThemeMode.DARK, defaultFontSizeSp = 16)
+        val groupParent = HostGroup(id = "g-p", name = "Parent")
+        val groupChild = HostGroup(id = "g-c", name = "Child", parentId = "g-p")
+        val ident = Identity(id = "i-1", title = "Ops", username = "ops", authType = AuthType.PASSWORD, plainPassword = "pw")
+        val jump = Host(id = "h-jump", label = "Jump", hostname = "1.1.1.1", groupId = "g-p", identityId = "i-1")
+        val app = Host(id = "h-app", label = "App", hostname = "10.0.0.2", groupId = "g-c", identityId = "i-1", jumpHostId = "h-jump")
+
+        val plan = VaultExportResolver.resolve(
+            selection = VaultExportSelection(
+                exportAll = false,
+                selectedGroupIds = setOf("g-c"),
+                includeAppSettings = true
+            ),
+            allHosts = listOf(app, jump),
+            allGroups = listOf(groupChild, groupParent),
+            allIdentities = listOf(ident),
+            allKeyPairs = emptyList(),
+            allPortForwards = emptyList(),
+            allSnippets = emptyList(),
+            allHighlightRules = emptyList(),
+            appSettings = sampleSettings
+        )
+        val unpacked = SecureVaultPacker.unpack(
+            SecureVaultPacker.pack(plan.payload, "secret".toCharArray()),
+            "secret".toCharArray()
+        )
+        assertEquals(sampleSettings, unpacked.appSettings)
+
+        val local = LocalVaultSnapshot(
+            hostIds = setOf("h-jump", "h-app"),
+            groupIds = setOf("g-p", "g-c"),
+            identityIds = setOf("i-1")
+        )
+        val preview = VaultImportResolver.preview("bundle.btvault", unpacked, local)
+        assertEquals(2, preview.conflictingHostCount)
+        assertEquals(2, preview.conflictingGroupCount)
+        assertEquals(1, preview.conflictingIdentityCount)
+        assertEquals(ThemeMode.DARK, preview.appSettingsSummary?.themeMode)
+
+        var idx = 0
+        val resolution = VaultImportResolver.resolve(
+            payload = unpacked,
+            local = local,
+            existingHighlightRules = emptyList(),
+            strategy = ImportConflictStrategy.KEEP_BOTH,
+            idGenerator = { "dup-${++idx}" }
+        )
+        val sortedGroups = VaultSyncTopology.sortGroupsTopologically(resolution.groupsToUpsert, local.groupIds)
+        val sortedHosts = VaultSyncTopology.sortHostsTopologically(
+            hosts = resolution.hostsToUpsert,
+            existingHostIds = local.hostIds,
+            validIdentityIds = resolution.allValidIdentityIds,
+            validGroupIds = resolution.allValidGroupIds,
+            validSnippetIds = resolution.allValidSnippetIds
+        )
+        assertEquals(2, sortedGroups.size)
+        assertNull(sortedGroups[0].parentId)
+        assertEquals(sortedGroups[0].id, sortedGroups[1].parentId)
+        assertEquals(2, sortedHosts.size)
+        assertNull(sortedHosts[0].jumpHostId)
+        assertEquals(sortedHosts[0].id, sortedHosts[1].jumpHostId)
+        assertEquals(resolution.identitiesToUpsert.single().id, sortedHosts[1].identityId)
     }
 }

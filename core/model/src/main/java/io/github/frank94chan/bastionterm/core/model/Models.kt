@@ -172,7 +172,8 @@ data class ExportVaultPayload(
     val groups: List<HostGroup> = emptyList(),
     val portForwards: List<PortForwardRule> = emptyList(),
     val snippets: List<Snippet> = emptyList(),
-    val highlightRules: List<HighlightRule> = emptyList()
+    val highlightRules: List<HighlightRule> = emptyList(),
+    val appSettings: AppSettings? = null
 )
 
 @Serializable

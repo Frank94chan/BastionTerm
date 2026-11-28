@@ -1,12 +1,16 @@
 package io.github.frank94chan.bastionterm.core.security.crypto
 
+import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
+import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
 import io.github.frank94chan.bastionterm.core.model.ExportVaultPayload
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
+import io.github.frank94chan.bastionterm.core.model.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -139,5 +143,32 @@ class SecureVaultPackerTest {
         assertThrows(IllegalArgumentException::class.java) {
             SecureVaultPacker.packRaw("test-payload".toByteArray(), CharArray(0))
         }
+    }
+
+    @Test
+    fun testPackAndUnpackPreservesOptionalAppSettingsAndBackwardCompatibility() {
+        val password = "SettingsMasterPassword2026!".toCharArray()
+        val settings = AppSettings(
+            defaultFontSizeSp = 18,
+            themeMode = ThemeMode.DARK,
+            amoledDarkEnabled = true,
+            extraKeysRow1 = listOf("KEYBOARD", "ESC", "TAB", "CTRL_C"),
+            antiIdleMode = AntiIdleMode.CUSTOM_STRING,
+            antiIdleCustomString = " \\n",
+            biometricLockEnabled = true
+        )
+        val payloadWithSettings = ExportVaultPayload(
+            hosts = listOf(Host(id = "h1", label = "Srv", hostname = "10.0.0.1")),
+            appSettings = settings
+        )
+        val packed = SecureVaultPacker.pack(payloadWithSettings, password)
+        val restored = SecureVaultPacker.unpack(packed, password)
+        assertEquals(settings, restored.appSettings)
+
+        // 旧版无 appSettings 字段的 JSON 解包应自然兼容为 null
+        val legacyJson = """{"version":1,"exportedAt":1,"appIdentifier":"io.github.frank94chan.bastionterm","hosts":[]}"""
+        val legacyPacked = SecureVaultPacker.packRaw(legacyJson.toByteArray(Charsets.UTF_8), password)
+        val legacyRestored = SecureVaultPacker.unpack(legacyPacked, password)
+        assertNull(legacyRestored.appSettings)
     }
 }

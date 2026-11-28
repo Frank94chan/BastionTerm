@@ -301,5 +301,49 @@ class VaultExportResolverTest {
         assertEquals(listOf("i-stale-pass"), plan.payload.identities.map { it.id })
         assertNull(plan.payload.identities.single().keyId)
         assertTrue(plan.payload.keyPairs.isEmpty())
+        assertNull(plan.payload.appSettings)
+    }
+
+    @Test
+    fun `appSettings are included only when includeAppSettings is enabled in selection`() {
+        val sampleHost = Host(
+            id = "h-prod",
+            label = "Prod-App",
+            hostname = "10.0.1.5",
+            groupId = "g-prod",
+            identityId = "i-team"
+        )
+        val sampleSettings = AppSettings(
+            defaultFontSizeSp = 17,
+            themeMode = ThemeMode.DARK,
+            antiIdleMode = AntiIdleMode.PTY_NUL
+        )
+        val fullWithSettings = VaultExportResolver.resolve(
+            selection = VaultExportSelection(exportAll = true, includeAppSettings = true),
+            allHosts = listOf(sampleHost),
+            allGroups = listOf(teamRoot, teamProd),
+            allIdentities = listOf(teamIdentity),
+            allKeyPairs = listOf(teamKey),
+            allPortForwards = emptyList(),
+            allSnippets = emptyList(),
+            allHighlightRules = emptyList(),
+            appSettings = sampleSettings
+        )
+        assertTrue(fullWithSettings.includesAppSettings)
+        assertEquals(sampleSettings, fullWithSettings.payload.appSettings)
+
+        val subsetWithoutSettings = VaultExportResolver.resolve(
+            selection = VaultExportSelection(exportAll = false, selectedGroupIds = setOf("g-prod")),
+            allHosts = listOf(sampleHost),
+            allGroups = listOf(teamRoot, teamProd),
+            allIdentities = listOf(teamIdentity),
+            allKeyPairs = listOf(teamKey),
+            allPortForwards = emptyList(),
+            allSnippets = emptyList(),
+            allHighlightRules = emptyList(),
+            appSettings = sampleSettings
+        )
+        assertFalse(subsetWithoutSettings.includesAppSettings)
+        assertNull(subsetWithoutSettings.payload.appSettings)
     }
 }

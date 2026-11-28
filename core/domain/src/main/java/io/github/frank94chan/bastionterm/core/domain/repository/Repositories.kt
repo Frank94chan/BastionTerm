@@ -1,6 +1,7 @@
 package io.github.frank94chan.bastionterm.core.domain.repository
 
 import io.github.frank94chan.bastionterm.core.domain.model.DatabaseSessionState
+import io.github.frank94chan.bastionterm.core.domain.model.DecryptedVaultPackage
 import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
 import io.github.frank94chan.bastionterm.core.domain.model.ParsedPrivateKeyInfo
 import io.github.frank94chan.bastionterm.core.model.AppSettings
@@ -20,6 +21,7 @@ import io.github.frank94chan.bastionterm.core.model.PortForwardRule
 import io.github.frank94chan.bastionterm.core.model.Snippet
 import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
 import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolution
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -117,13 +119,15 @@ interface TerminalFontGateway {
 interface VaultSyncRepository {
     suspend fun previewVaultExport(
         selection: VaultExportSelection,
-        highlightRules: List<HighlightRule>
+        highlightRules: List<HighlightRule>,
+        appSettings: AppSettings? = null
     ): VaultExportPlan
 
     suspend fun exportVaultBytes(
         masterPassword: CharArray,
         highlightRules: List<HighlightRule>,
-        selection: VaultExportSelection = VaultExportSelection()
+        selection: VaultExportSelection = VaultExportSelection(),
+        appSettings: AppSettings? = null
     ): ByteArray
 
     suspend fun packVaultPayload(
@@ -134,11 +138,21 @@ interface VaultSyncRepository {
     fun shareVaultBytes(vaultBytes: ByteArray, fileName: String)
     suspend fun writeBytesToUri(uriString: String, bytes: ByteArray)
     suspend fun inspectIncomingUri(uriString: String): IncomingImportPayload
-    suspend fun decryptAndImportVault(
+
+    suspend fun decryptAndPreviewVault(
+        fileName: String,
         vaultBytes: ByteArray,
         masterPassword: CharArray,
-        mergeHighlightRules: Boolean = true
-    ): ExportVaultPayload
+        existingHighlightRules: List<HighlightRule>,
+        canUseBiometricOrDeviceCredential: Boolean,
+        availableFontNames: Set<String>
+    ): DecryptedVaultPackage
+
+    suspend fun commitVaultImport(
+        payload: ExportVaultPayload,
+        strategy: ImportConflictStrategy,
+        existingHighlightRules: List<HighlightRule>
+    ): VaultImportResolution
 
     suspend fun importSecureCrtSessions(
         items: List<ImportedSessionItem>,

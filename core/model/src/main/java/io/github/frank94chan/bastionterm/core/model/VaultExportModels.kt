@@ -4,11 +4,13 @@ package io.github.frank94chan.bastionterm.core.model
  * .btvault 加密包导出范围配置：
  * - exportAll = true：全量导出全部资产与高亮规则（个人全量灾备）
  * - exportAll = false：按选定主机分组（可选含未分组主机）进行子集导出，并自动解析外键闭包
+ * - includeAppSettings：是否随包备份全局偏好设置（全量备份默认开启，子集导出默认关闭）
  */
 data class VaultExportSelection(
     val exportAll: Boolean = true,
     val selectedGroupIds: Set<String> = emptySet(),
-    val includeUngroupedHosts: Boolean = false
+    val includeUngroupedHosts: Boolean = false,
+    val includeAppSettings: Boolean = exportAll
 ) {
     val isSubsetSelectionEmpty: Boolean
         get() = !exportAll && selectedGroupIds.isEmpty() && !includeUngroupedHosts
@@ -68,6 +70,9 @@ data class VaultExportPlan(
         get() = pulledJumpHostNotices.isNotEmpty() ||
             identityNotices.any { it.hasCrossBoundaryRisk } ||
             keyPairNotices.any { it.hasCrossBoundaryRisk }
+
+    val includesAppSettings: Boolean
+        get() = payload.appSettings != null
 }
 
 /**
@@ -88,6 +93,7 @@ object VaultExportResolver {
         allPortForwards: List<PortForwardRule>,
         allSnippets: List<Snippet>,
         allHighlightRules: List<HighlightRule>,
+        appSettings: AppSettings? = null,
         exportedAtEpochMs: Long = System.currentTimeMillis()
     ): VaultExportPlan {
         if (selection.exportAll) {
@@ -100,6 +106,7 @@ object VaultExportResolver {
                 allPortForwards = allPortForwards,
                 allSnippets = allSnippets,
                 allHighlightRules = allHighlightRules,
+                appSettings = appSettings,
                 exportedAtEpochMs = exportedAtEpochMs
             )
         }
@@ -268,7 +275,8 @@ object VaultExportResolver {
             groups = exportedGroups,
             portForwards = exportedPortForwards,
             snippets = exportedSnippets,
-            highlightRules = exportedHighlightRules
+            highlightRules = exportedHighlightRules,
+            appSettings = if (selection.includeAppSettings) appSettings else null
         )
 
         return VaultExportPlan(
@@ -293,6 +301,7 @@ object VaultExportResolver {
         allPortForwards: List<PortForwardRule>,
         allSnippets: List<Snippet>,
         allHighlightRules: List<HighlightRule>,
+        appSettings: AppSettings?,
         exportedAtEpochMs: Long
     ): VaultExportPlan {
         val payload = ExportVaultPayload(
@@ -303,7 +312,8 @@ object VaultExportResolver {
             groups = allGroups,
             portForwards = allPortForwards,
             snippets = allSnippets,
-            highlightRules = allHighlightRules
+            highlightRules = allHighlightRules,
+            appSettings = if (selection.includeAppSettings) appSettings else null
         )
         return VaultExportPlan(
             selection = selection,

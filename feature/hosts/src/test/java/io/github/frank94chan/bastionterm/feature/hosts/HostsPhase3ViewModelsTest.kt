@@ -2,6 +2,7 @@ package io.github.frank94chan.bastionterm.feature.hosts
 
 import app.cash.turbine.test
 import io.github.frank94chan.bastionterm.core.domain.model.ConnectionResolution
+import io.github.frank94chan.bastionterm.core.domain.model.DecryptedVaultPackage
 import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
 import io.github.frank94chan.bastionterm.core.domain.model.ParsedPrivateKeyInfo
 import io.github.frank94chan.bastionterm.core.domain.repository.ActiveSerialHandle
@@ -53,9 +54,15 @@ import io.github.frank94chan.bastionterm.core.model.KnownHostEntry
 import io.github.frank94chan.bastionterm.core.model.PortForwardRule
 import io.github.frank94chan.bastionterm.core.model.SerialConfig
 import io.github.frank94chan.bastionterm.core.model.Snippet
+import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
 import io.github.frank94chan.bastionterm.core.model.UsbSerialDeviceDescriptor
 import io.github.frank94chan.bastionterm.core.model.VaultExportPlan
 import io.github.frank94chan.bastionterm.core.model.VaultExportSelection
+import io.github.frank94chan.bastionterm.core.model.VaultImportPreview
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolution
+import io.github.frank94chan.bastionterm.core.model.VaultImportResolver
+import io.github.frank94chan.bastionterm.core.model.AppSettingsTransferSanitizer
+import io.github.frank94chan.bastionterm.core.model.LocalVaultSnapshot
 import io.github.frank94chan.bastionterm.feature.hosts.ui.AddOrEditHostViewModel
 import io.github.frank94chan.bastionterm.feature.hosts.ui.CredentialsManagementViewModel
 import io.github.frank94chan.bastionterm.feature.hosts.ui.ExportTargetAction
@@ -198,12 +205,17 @@ class HostsPhase3ViewModelsTest {
         override fun saveHighlightRules(rules: List<HighlightRule>) { _rules.value = rules }
     }
 
-    private class FakeAppLockRepo : AppLockRepository {
+    private class FakeAppLockRepo(
+        private val biometricAvailable: Boolean = true
+    ) : AppLockRepository {
         private val _locked = MutableStateFlow(false)
         override val isLocked: StateFlow<Boolean> = _locked.asStateFlow()
         var suppressed = false
-        override fun isBiometricOrDeviceCredentialAvailable() = true
-        override fun evaluateAndSyncOnPolicyChange(enabled: Boolean) {}
+        var lastSyncedPolicy: Boolean? = null
+        override fun isBiometricOrDeviceCredentialAvailable() = biometricAvailable
+        override fun evaluateAndSyncOnPolicyChange(enabled: Boolean) {
+            lastSyncedPolicy = enabled
+        }
         override fun onAppBackgrounded(nowElapsedRealtimeMs: Long) {}
         override fun onAppForegrounded(nowElapsedRealtimeMs: Long) {}
         override fun markUnlocked(nowElapsedRealtimeMs: Long) { _locked.value = false }
@@ -212,22 +224,31 @@ class HostsPhase3ViewModelsTest {
     }
 
     private class FakeVaultSyncRepo(
-        private val previewPlanProvider: ((VaultExportSelection) -> VaultExportPlan)? = null
+        private val previewPlanProvider: ((VaultExportSelection) -> VaultExportPlan)? = null,
+        private val incomingUriProvider: ((String) -> IncomingImportPayload)? = null,
+        private val decryptedPayloadProvider: ((String, ByteArray, CharArray) -> ExportVaultPayload)? = null,
+        private val localSnapshot: LocalVaultSnapshot = LocalVaultSnapshot()
     ) : VaultSyncRepository {
         var packedPayloadCount = 0
         var lastSharedFileName: String? = null
         var lastSelectionRequested: VaultExportSelection? = null
+        var lastExportedAppSettings: AppSettings? = null
+        var lastCommittedStrategy: ImportConflictStrategy? = null
+        var lastCommittedPayload: ExportVaultPayload? = null
 
         override suspend fun previewVaultExport(
             selection: VaultExportSelection,
-            highlightRules: List<HighlightRule>
+            highlightRules: List<HighlightRule>,
+            appSettings: AppSettings?
         ): VaultExportPlan {
             lastSelectionRequested = selection
+            lastExportedAppSettings = appSettings
             return previewPlanProvider?.invoke(selection) ?: VaultExportPlan(
                 selection = selection,
                 payload = ExportVaultPayload(
                     exportedAt = 1L,
-                    hosts = listOf(Host(id = "h-sub", label = "SubHost", hostname = "10.0.1.5"))
+                    hosts = listOf(Host(id = "h-sub", label = "SubHost", hostname = "10.0.1.5")),
+                    appSettings = appSettings
                 ),
                 selectedGroupNames = listOf("Team"),
                 primaryHostCount = 1
@@ -237,9 +258,11 @@ class HostsPhase3ViewModelsTest {
         override suspend fun exportVaultBytes(
             masterPassword: CharArray,
             highlightRules: List<HighlightRule>,
-            selection: VaultExportSelection
+            selection: VaultExportSelection,
+            appSettings: AppSettings?
         ): ByteArray {
             lastSelectionRequested = selection
+            lastExportedAppSettings = appSettings
             return byteArrayOf(0x42, 0x54, 0x56, 0x54)
         }
 
@@ -256,9 +279,43 @@ class HostsPhase3ViewModelsTest {
         }
         override suspend fun writeBytesToUri(uriString: String, bytes: ByteArray) {}
         override suspend fun inspectIncomingUri(uriString: String): IncomingImportPayload =
-            IncomingImportPayload.SecureCrtXml(emptyList())
-        override suspend fun decryptAndImportVault(vaultBytes: ByteArray, masterPassword: CharArray, mergeHighlightRules: Boolean) =
-            ExportVaultPayload(exportedAt = 1L)
+            incomingUriProvider?.invoke(uriString) ?: IncomingImportPayload.SecureCrtXml(emptyList())
+
+        override suspend fun decryptAndPreviewVault(
+            fileName: String,
+            vaultBytes: ByteArray,
+            masterPassword: CharArray,
+            existingHighlightRules: List<HighlightRule>,
+            canUseBiometricOrDeviceCredential: Boolean,
+            availableFontNames: Set<String>
+        ): DecryptedVaultPackage {
+            val payload = decryptedPayloadProvider?.invoke(fileName, vaultBytes, masterPassword)
+                ?: ExportVaultPayload(exportedAt = 1L)
+            val preview = VaultImportResolver.preview(
+                fileName = fileName,
+                payload = payload,
+                local = localSnapshot,
+                canUseBiometricOrDeviceCredential = canUseBiometricOrDeviceCredential,
+                availableFontNames = availableFontNames
+            )
+            return DecryptedVaultPackage(payload = payload, preview = preview)
+        }
+
+        override suspend fun commitVaultImport(
+            payload: ExportVaultPayload,
+            strategy: ImportConflictStrategy,
+            existingHighlightRules: List<HighlightRule>
+        ): VaultImportResolution {
+            lastCommittedStrategy = strategy
+            lastCommittedPayload = payload
+            return VaultImportResolver.resolve(
+                payload = payload,
+                local = localSnapshot,
+                existingHighlightRules = existingHighlightRules,
+                strategy = strategy
+            )
+        }
+
         override suspend fun importSecureCrtSessions(items: List<ImportedSessionItem>, strategy: ImportConflictStrategy) =
             ImportResult(0, 0, 0, 0)
     }
@@ -341,7 +398,7 @@ class HostsPhase3ViewModelsTest {
             manageFolderUseCase = ManageFolderUseCase(groupRepo),
             saveSnippetUseCase = SaveSnippetUseCase(snipRepo),
             exportEncryptedVaultUseCase = ExportEncryptedVaultUseCase(vaultRepo, settingsRepo),
-            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo),
+            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo, FakeFontGateway(), appLock),
             settingsRepository = settingsRepo,
             appLockRepository = appLock
         )
@@ -505,7 +562,7 @@ class HostsPhase3ViewModelsTest {
             manageFolderUseCase = ManageFolderUseCase(groupRepo),
             saveSnippetUseCase = SaveSnippetUseCase(snipRepo),
             exportEncryptedVaultUseCase = ExportEncryptedVaultUseCase(vaultRepo, settingsRepo),
-            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo),
+            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo, FakeFontGateway(), appLock),
             settingsRepository = settingsRepo,
             appLockRepository = appLock
         )
@@ -623,7 +680,7 @@ class HostsPhase3ViewModelsTest {
             manageFolderUseCase = ManageFolderUseCase(groupRepo),
             saveSnippetUseCase = SaveSnippetUseCase(snipRepo),
             exportEncryptedVaultUseCase = ExportEncryptedVaultUseCase(vaultRepo, settingsRepo),
-            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo),
+            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo, FakeFontGateway(), appLock),
             settingsRepository = settingsRepo,
             appLockRepository = appLock
         )
@@ -683,5 +740,140 @@ class HostsPhase3ViewModelsTest {
         val nodes = flattenGroupsHierarchically(listOf(subProd, subBeta, rootTeam, cycA, cycB))
         assertEquals(listOf("g-team", "g-beta", "g-prod", "g-a", "g-b"), nodes.map { it.group.id })
         assertEquals(listOf(0, 1, 1, 0, 1), nodes.map { it.depth })
+    }
+
+    @Test
+    fun `hostListViewModel exports optional appSettings per VaultExportSelection toggle`() = runTest {
+        val hostRepo = FakeHostRepo()
+        val groupRepo = FakeGroupRepo()
+        val credRepo = FakeCredentialRepo()
+        val pfRepo = FakePortForwardRepo()
+        val snipRepo = FakeSnippetRepo()
+        val appLock = FakeAppLockRepo()
+        val customSettings = AppSettings(defaultFontSizeSp = 19)
+        val settingsRepo = FakeSettingsRepo(customSettings)
+        val vaultRepo = FakeVaultSyncRepo()
+        val vm = HostListViewModel(
+            observeHostsOverviewUseCase = ObserveHostsOverviewUseCase(hostRepo, groupRepo, credRepo, snipRepo, pfRepo),
+            resolveConnectionRequestUseCase = ResolveConnectionRequestUseCase(hostRepo, credRepo, pfRepo),
+            batchUpdateHostsUseCase = BatchUpdateHostsUseCase(hostRepo),
+            deleteHostsUseCase = DeleteHostsUseCase(hostRepo),
+            moveHostsToFolderUseCase = MoveHostsToFolderUseCase(hostRepo),
+            duplicateHostsUseCase = DuplicateHostsUseCase(hostRepo),
+            manageFolderUseCase = ManageFolderUseCase(groupRepo),
+            saveSnippetUseCase = SaveSnippetUseCase(snipRepo),
+            exportEncryptedVaultUseCase = ExportEncryptedVaultUseCase(vaultRepo, settingsRepo),
+            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo, FakeFontGateway(), appLock),
+            settingsRepository = settingsRepo,
+            appLockRepository = appLock
+        )
+
+        // 默认全量导出携带 AppSettings
+        vm.exportVaultForSave("pwd", VaultExportSelection(exportAll = true, includeAppSettings = true)) {}
+        assertEquals(customSettings, vaultRepo.lastExportedAppSettings)
+        vm.completeExportToUri(null)
+
+        // 全量关闭开关时不附带 AppSettings
+        vm.exportVaultForSave("pwd", VaultExportSelection(exportAll = true, includeAppSettings = false)) {}
+        assertNull(vaultRepo.lastExportedAppSettings)
+        vm.completeExportToUri(null)
+
+        // 子集手动勾选时附带 AppSettings
+        vm.requestSubsetExportPreview(
+            VaultExportSelection(exportAll = false, selectedGroupIds = setOf("g-team"), includeAppSettings = true),
+            ExportTargetAction.SHARE
+        )
+        assertEquals(customSettings, vm.uiState.value.pendingExportPreview?.plan?.payload?.appSettings)
+    }
+
+    @Test
+    fun `hostListViewModel two-step vault import previews conflicts, applies strategy, and sanitizes settings`() = runTest {
+        val hostRepo = FakeHostRepo()
+        val groupRepo = FakeGroupRepo()
+        val credRepo = FakeCredentialRepo()
+        val pfRepo = FakePortForwardRepo()
+        val snipRepo = FakeSnippetRepo()
+        val appLock = FakeAppLockRepo(biometricAvailable = false)
+        val settingsRepo = FakeSettingsRepo(AppSettings(defaultFontSizeSp = 13))
+
+        val incomingPayload = ExportVaultPayload(
+            exportedAt = 999L,
+            hosts = listOf(Host(id = "h-1", label = "Prod-Web", hostname = "10.0.0.10")),
+            highlightRules = listOf(HighlightRule(id = "hr-1", name = "Err", pattern = "ERR")),
+            appSettings = AppSettings(
+                defaultFont = "CustomOfficeMono",
+                defaultFontSizeSp = 18,
+                biometricLockEnabled = true,
+                biometricProtectSecrets = true
+            )
+        )
+        val vaultRepo = FakeVaultSyncRepo(
+            incomingUriProvider = { IncomingImportPayload.EncryptedVault("team.btvault", byteArrayOf(1, 2, 3, 4)) },
+            decryptedPayloadProvider = { _, _, chars ->
+                if (!chars.contentEquals("right-pass".toCharArray())) {
+                    throw IllegalStateException("Bad password")
+                }
+                incomingPayload
+            },
+            localSnapshot = LocalVaultSnapshot(
+                hostIds = setOf("h-1"),
+                usedHostLabels = setOf("prod-web")
+            )
+        )
+        val vm = HostListViewModel(
+            observeHostsOverviewUseCase = ObserveHostsOverviewUseCase(hostRepo, groupRepo, credRepo, snipRepo, pfRepo),
+            resolveConnectionRequestUseCase = ResolveConnectionRequestUseCase(hostRepo, credRepo, pfRepo),
+            batchUpdateHostsUseCase = BatchUpdateHostsUseCase(hostRepo),
+            deleteHostsUseCase = DeleteHostsUseCase(hostRepo),
+            moveHostsToFolderUseCase = MoveHostsToFolderUseCase(hostRepo),
+            duplicateHostsUseCase = DuplicateHostsUseCase(hostRepo),
+            manageFolderUseCase = ManageFolderUseCase(groupRepo),
+            saveSnippetUseCase = SaveSnippetUseCase(snipRepo),
+            exportEncryptedVaultUseCase = ExportEncryptedVaultUseCase(vaultRepo, settingsRepo),
+            importVaultOrXmlUseCase = ImportVaultOrXmlUseCase(vaultRepo, settingsRepo, FakeFontGateway(), appLock),
+            settingsRepository = settingsRepo,
+            appLockRepository = appLock
+        )
+
+        vm.inspectIncomingUri("content://vault/team.btvault")
+        assertNotNull(vm.uiState.value.pendingImportVault)
+
+        // 错密码保留密码弹窗并提示错误
+        vm.confirmImportVault("wrong-pass")
+        assertNotNull(vm.uiState.value.pendingImportVault)
+        assertNotNull(vm.uiState.value.importVaultErrorMessage)
+        assertNull(vm.uiState.value.pendingVaultImportPreview)
+
+        // 正确密码后弹出预览并揭示兼容适配提示，且不暴露敏感载体到 UIState
+        vm.confirmImportVault("right-pass")
+        assertNull(vm.uiState.value.pendingImportVault)
+        val preview = vm.uiState.value.pendingVaultImportPreview
+        assertNotNull(preview)
+        assertEquals(1, preview?.conflictingHostCount)
+        assertTrue(preview?.appSettingsSummary?.fellBackBiometrics == true)
+        assertEquals("CustomOfficeMono", preview?.appSettingsSummary?.fellBackFontFrom)
+
+        // 取消预览再重新解密并提交 KEEP_BOTH + 应用设置
+        vm.dismissImportVaultPreview()
+        assertNull(vm.uiState.value.pendingVaultImportPreview)
+
+        vm.inspectIncomingUri("content://vault/team.btvault")
+        vm.confirmImportVault("right-pass")
+        vm.toastMessages.test {
+            vm.confirmCommitVaultImport(ImportConflictStrategy.KEEP_BOTH, applyAppSettings = true)
+            assertNull(vm.uiState.value.pendingVaultImportPreview)
+            assertEquals(ImportConflictStrategy.KEEP_BOTH, vaultRepo.lastCommittedStrategy)
+            val savedSettings = settingsRepo.getSettings()
+            assertEquals(18, savedSettings.defaultFontSizeSp)
+            assertEquals(TerminalFontDefaults.SYSTEM_MONOSPACE, savedSettings.defaultFont)
+            assertFalse(savedSettings.biometricLockEnabled)
+            assertFalse(savedSettings.biometricProtectSecrets)
+            assertEquals(false, appLock.lastSyncedPolicy)
+            assertEquals(listOf("hr-1"), settingsRepo.getHighlightRules().map { it.id })
+            val toast = awaitItem()
+            assertTrue(toast.contains("已应用全局偏好设置"))
+            assertTrue(toast.contains("已关闭应用锁"))
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 }
