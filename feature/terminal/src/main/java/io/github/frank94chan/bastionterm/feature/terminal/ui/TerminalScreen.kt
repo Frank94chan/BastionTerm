@@ -103,6 +103,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.frank94chan.bastionterm.core.model.AppVersion
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
 import io.github.frank94chan.bastionterm.core.model.Host
@@ -340,6 +341,8 @@ fun TerminalScreen(
             backspaceMode = activeSession.backspaceMode
             cursorBlinkingEnabled = appSettings.cursorBlinkingEnabled
             terminalHapticFeedbackEnabled = appSettings.hapticFeedbackEnabled
+            refreshRatePolicy = appSettings.refreshRatePolicy
+            targetPeakRefreshRateHz = AppVersion.runtimeMaxRefreshRateHz
             this.forceAsciiInput = forceAsciiInput
             this.isCtrlActiveProvider = { ctrlActive }
             this.isAltActiveProvider = { altActive }
@@ -564,6 +567,8 @@ fun TerminalScreen(
                         backspaceMode = activeSession.backspaceMode
                         cursorBlinkingEnabled = appSettings.cursorBlinkingEnabled
                         terminalHapticFeedbackEnabled = appSettings.hapticFeedbackEnabled
+                        refreshRatePolicy = appSettings.refreshRatePolicy
+                        targetPeakRefreshRateHz = AppVersion.runtimeMaxRefreshRateHz
                         this.forceAsciiInput = forceAsciiInput
                         this.isCtrlActiveProvider = { ctrlActive }
                         this.isAltActiveProvider = { altActive }
@@ -623,6 +628,8 @@ fun TerminalScreen(
                     view.backspaceMode = activeSession.backspaceMode
                     view.cursorBlinkingEnabled = appSettings.cursorBlinkingEnabled
                     view.terminalHapticFeedbackEnabled = appSettings.hapticFeedbackEnabled
+                    view.refreshRatePolicy = appSettings.refreshRatePolicy
+                    view.targetPeakRefreshRateHz = AppVersion.runtimeMaxRefreshRateHz
                     view.forceAsciiInput = forceAsciiInput
                     view.isCtrlActiveProvider = { ctrlActive }
                     view.isAltActiveProvider = { altActive }

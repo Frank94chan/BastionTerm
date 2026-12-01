@@ -9,6 +9,7 @@ import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.BackspaceMode
 import io.github.frank94chan.bastionterm.core.model.ExtraKeyDefaults
 import io.github.frank94chan.bastionterm.core.model.HighlightRule
+import io.github.frank94chan.bastionterm.core.model.RefreshRatePolicy
 import io.github.frank94chan.bastionterm.core.model.SelectionHighlightStyle
 import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
@@ -80,6 +81,12 @@ class PreferencesSettingsRepository @Inject constructor(
         val antiIdleCustomString = prefs.getString(KEY_ANTI_IDLE_CUSTOM_STRING, "\\n") ?: "\\n"
         val autoReconnectOnNetworkDrop = prefs.getBoolean(KEY_AUTO_RECONNECT_ON_NETWORK_DROP, true)
         val autoReconnectMaxAttempts = prefs.getInt(KEY_AUTO_RECONNECT_MAX_ATTEMPTS, 5).coerceIn(1, 10)
+        val refreshRatePolicyStr = prefs.getString(KEY_REFRESH_RATE_POLICY, RefreshRatePolicy.ADAPTIVE_VRR.name)
+        val refreshRatePolicy = try {
+            RefreshRatePolicy.valueOf(refreshRatePolicyStr ?: RefreshRatePolicy.ADAPTIVE_VRR.name)
+        } catch (_: Exception) {
+            RefreshRatePolicy.ADAPTIVE_VRR
+        }
 
         return AppSettings(
             defaultFont = prefs.getString(KEY_DEFAULT_FONT, TerminalFontDefaults.SYSTEM_MONOSPACE) ?: TerminalFontDefaults.SYSTEM_MONOSPACE,
@@ -110,7 +117,8 @@ class PreferencesSettingsRepository @Inject constructor(
             antiIdleIntervalSeconds = antiIdleIntervalSeconds,
             antiIdleCustomString = antiIdleCustomString,
             autoReconnectOnNetworkDrop = autoReconnectOnNetworkDrop,
-            autoReconnectMaxAttempts = autoReconnectMaxAttempts
+            autoReconnectMaxAttempts = autoReconnectMaxAttempts,
+            refreshRatePolicy = refreshRatePolicy
         )
     }
 
@@ -159,6 +167,7 @@ class PreferencesSettingsRepository @Inject constructor(
             putString(KEY_ANTI_IDLE_CUSTOM_STRING, settings.antiIdleCustomString)
             putBoolean(KEY_AUTO_RECONNECT_ON_NETWORK_DROP, settings.autoReconnectOnNetworkDrop)
             putInt(KEY_AUTO_RECONNECT_MAX_ATTEMPTS, settings.autoReconnectMaxAttempts.coerceIn(1, 10))
+            putString(KEY_REFRESH_RATE_POLICY, settings.refreshRatePolicy.name)
         }
         _settingsFlow.value = settings
     }
@@ -215,5 +224,6 @@ class PreferencesSettingsRepository @Inject constructor(
         private const val KEY_SHOW_RTT_HUD = "show_rtt_hud"
         private const val KEY_TABLET_DUAL_PANE = "tablet_dual_pane"
         private const val KEY_LOCK_PHONE_PORTRAIT = "lock_phone_portrait"
+        private const val KEY_REFRESH_RATE_POLICY = "refresh_rate_policy"
     }
 }

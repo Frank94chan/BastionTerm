@@ -29,7 +29,9 @@ import io.github.frank94chan.bastionterm.core.designsystem.theme.SelectionVisual
 import io.github.frank94chan.bastionterm.core.designsystem.theme.TerminalColorScheme
 import io.github.frank94chan.bastionterm.core.designsystem.theme.TerminalColorSchemes
 import io.github.frank94chan.bastionterm.core.model.BackspaceMode
+import io.github.frank94chan.bastionterm.core.model.DisplayRefreshRatePlanner
 import io.github.frank94chan.bastionterm.core.model.HighlightRule
+import io.github.frank94chan.bastionterm.core.model.RefreshRatePolicy
 import io.github.frank94chan.bastionterm.core.model.SelectionHighlightStyle
 import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
 import io.github.frank94chan.bastionterm.core.network.transport.TerminalTransport
@@ -144,6 +146,26 @@ class TerminalView @JvmOverloads constructor(
 
     var terminalHapticFeedbackEnabled: Boolean = true
 
+    var refreshRatePolicy: RefreshRatePolicy = RefreshRatePolicy.ADAPTIVE_VRR
+        set(value) {
+            if (field != value) {
+                field = value
+                applyBaselineFrameRate()
+            }
+        }
+
+    var targetPeakRefreshRateHz: Float = 120f
+        set(value) {
+            val clamped = value.coerceIn(
+                DisplayRefreshRatePlanner.MIN_SUPPORTED_HZ,
+                DisplayRefreshRatePlanner.MAX_SUPPORTED_HZ
+            )
+            if (abs(field - clamped) > 0.1f) {
+                field = clamped
+                applyBaselineFrameRate()
+            }
+        }
+
     // IME 输入模式与修饰键联动状态（默认纯英文直出键盘，可切换至中/EN 全语种输入法）
     var forceAsciiInput: Boolean = true
         set(value) {
@@ -168,6 +190,10 @@ class TerminalView @JvmOverloads constructor(
         }
 
     private val redrawPending = AtomicBoolean(false)
+    @Volatile
+    private var pendingOutputFrameBoost = false
+    private var isHighFrameRateActive = false
+    private val idleFrameRateCooldownRunnable = Runnable { applyBaselineFrameRate() }
 
     private val inputHandler = TerminalInputHandler(
         sendRaw = { payload -> transport?.write(payload) },
@@ -424,17 +450,24 @@ class TerminalView @JvmOverloads constructor(
     }
 
     private var edgeScrollVelocity = 0
+    private var lastEdgeScrollFrameMs = 0L
     private val edgeScrollRunnable = object : Runnable {
         override fun run() {
             if (activeDragHandle != DragHandle.NONE && edgeScrollVelocity != 0) {
-                val maxOffset = buffer.getScrollbackSize()
-                val newOffset = (scrollOffset + edgeScrollVelocity).coerceIn(0, maxOffset)
-                if (newOffset != scrollOffset) {
-                    scrollOffset = newOffset
-                    updateSelectionCoordinates(lastDragX, lastDragY)
-                    postInvalidateOnAnimation()
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                val dtSec = if (lastEdgeScrollFrameMs > 0L) {
+                    (nowMs - lastEdgeScrollFrameMs).coerceIn(1L, 64L) / 1000f
+                } else {
+                    1f / 60f
                 }
-                mainHandler.postDelayed(this, 50)
+                lastEdgeScrollFrameMs = nowMs
+                if (charHeightPx > 0f && !buffer.isAlternateBufferActive) {
+                    val deltaPx = edgeScrollVelocity * 14f * charHeightPx * dtSec
+                    setScrollPositionPx(scrollOffsetPx + deltaPx, revealScrollbar = true)
+                    updateSelectionCoordinates(lastDragX, lastDragY)
+                    notifySelectionChanged()
+                }
+                postOnAnimation(this)
             }
         }
     }
@@ -448,7 +481,7 @@ class TerminalView @JvmOverloads constructor(
 
         // Default hardware-accelerated layer avoids rebuilding an offscreen FBO texture on every keystroke/blink.
         setLayerType(LAYER_TYPE_NONE, null)
-        setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH)
+        applyBaselineFrameRate()
 
         updateThemePaints()
         updateTypeface()
@@ -698,10 +731,53 @@ class TerminalView @JvmOverloads constructor(
                 postInvalidateOnAnimation()
             } else {
                 setScrollPositionPx(scroller.currY.toFloat())
+                boostFrameRateForInteraction()
                 postInvalidateOnAnimation()
             }
         } else if (altFlingActive) {
             altFlingActive = false
+        }
+    }
+
+    private fun applyBaselineFrameRate() {
+        mainHandler.removeCallbacks(idleFrameRateCooldownRunnable)
+        when (refreshRatePolicy) {
+            RefreshRatePolicy.POWER_SAVE_60HZ -> {
+                isHighFrameRateActive = false
+                setRequestedFrameRate(DisplayRefreshRatePlanner.MIN_SUPPORTED_HZ)
+            }
+            RefreshRatePolicy.LOCK_MAX -> {
+                isHighFrameRateActive = true
+                setRequestedFrameRate(targetPeakRefreshRateHz)
+            }
+            RefreshRatePolicy.ADAPTIVE_VRR -> {
+                isHighFrameRateActive = false
+                setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_NORMAL)
+            }
+        }
+    }
+
+    private fun boostFrameRateForInteraction() {
+        when (refreshRatePolicy) {
+            RefreshRatePolicy.POWER_SAVE_60HZ -> {
+                if (requestedFrameRate != DisplayRefreshRatePlanner.MIN_SUPPORTED_HZ) {
+                    setRequestedFrameRate(DisplayRefreshRatePlanner.MIN_SUPPORTED_HZ)
+                }
+            }
+            RefreshRatePolicy.LOCK_MAX -> {
+                if (!isHighFrameRateActive || abs(requestedFrameRate - targetPeakRefreshRateHz) > 0.5f) {
+                    isHighFrameRateActive = true
+                    setRequestedFrameRate(targetPeakRefreshRateHz)
+                }
+            }
+            RefreshRatePolicy.ADAPTIVE_VRR -> {
+                if (!isHighFrameRateActive || abs(requestedFrameRate - targetPeakRefreshRateHz) > 0.5f) {
+                    isHighFrameRateActive = true
+                    setRequestedFrameRate(targetPeakRefreshRateHz)
+                }
+                mainHandler.removeCallbacks(idleFrameRateCooldownRunnable)
+                mainHandler.postDelayed(idleFrameRateCooldownRunnable, 360L)
+            }
         }
     }
 
@@ -718,14 +794,17 @@ class TerminalView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        applyBaselineFrameRate()
         updateCursorBlinkState()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         redrawPending.set(false)
+        pendingOutputFrameBoost = false
         mainHandler.removeCallbacks(cursorBlinkRunnable)
         mainHandler.removeCallbacks(scrollbarFadeRunnable)
+        mainHandler.removeCallbacks(idleFrameRateCooldownRunnable)
         scrollbarFadeAnimator?.cancel()
         scroller.forceFinished(true)
         altFlingActive = false
@@ -738,6 +817,7 @@ class TerminalView @JvmOverloads constructor(
      */
     fun requestTerminalRedraw() {
         if (!isAttachedToWindow) return
+        pendingOutputFrameBoost = true
         if (redrawPending.compareAndSet(false, true)) {
             postInvalidateOnAnimation()
         }
@@ -776,13 +856,16 @@ class TerminalView @JvmOverloads constructor(
     private fun startEdgeScroll(velocity: Int) {
         if (edgeScrollVelocity == velocity) return
         edgeScrollVelocity = velocity
-        mainHandler.removeCallbacks(edgeScrollRunnable)
-        mainHandler.post(edgeScrollRunnable)
+        lastEdgeScrollFrameMs = 0L
+        removeCallbacks(edgeScrollRunnable)
+        boostFrameRateForInteraction()
+        postOnAnimation(edgeScrollRunnable)
     }
 
     private fun stopEdgeScroll() {
         edgeScrollVelocity = 0
-        mainHandler.removeCallbacks(edgeScrollRunnable)
+        lastEdgeScrollFrameMs = 0L
+        removeCallbacks(edgeScrollRunnable)
     }
 
     private fun scheduleDebouncedPtyResize() {
@@ -1006,6 +1089,10 @@ class TerminalView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         redrawPending.set(false)
+        if (pendingOutputFrameBoost) {
+            pendingOutputFrameBoost = false
+            boostFrameRateForInteraction()
+        }
         super.onDraw(canvas)
 
         val scheme = activeColorScheme
@@ -1329,6 +1416,7 @@ class TerminalView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        boostFrameRateForInteraction()
         scaleGestureDetector.onTouchEvent(event)
         if (scaleGestureDetector.isInProgress) {
             return true

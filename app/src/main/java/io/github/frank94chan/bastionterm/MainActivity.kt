@@ -6,9 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
-import android.hardware.display.DisplayManager
 import android.os.Bundle
-import android.view.Display
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -82,6 +80,7 @@ import io.github.frank94chan.bastionterm.core.model.AppVersion
 import io.github.frank94chan.bastionterm.core.model.HostKeyVerificationRequest
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
 import io.github.frank94chan.bastionterm.core.model.UsbSerialDeviceDescriptor
+import io.github.frank94chan.bastionterm.display.DisplayRefreshRateController
 import io.github.frank94chan.bastionterm.feature.hosts.ui.HostListScreen
 import io.github.frank94chan.bastionterm.feature.terminal.ui.ExtraKeysCustomizationSheet
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalScreen
@@ -96,6 +95,7 @@ class MainActivity : FragmentActivity() {
 
     private val mainViewModel: MainViewModel by viewModels()
     private val appLockViewModel: AppLockViewModel by viewModels()
+    private var refreshRateController: DisplayRefreshRateController? = null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -116,8 +116,12 @@ class MainActivity : FragmentActivity() {
             isDirty = BuildConfig.GIT_DIRTY
         )
 
-        // 激活自适应高刷新率 (120Hz / 144Hz / LTPO VRR)
-        enableAdaptiveHighRefreshRate()
+        // 激活自适应高刷新率 (60Hz–185Hz ARR / VRR)
+        DisplayRefreshRateController(this).also {
+            refreshRateController = it
+            it.register()
+            it.applyPolicy(mainViewModel.settings.value.refreshRatePolicy)
+        }
         applyDeviceOrientationPolicy(
             smallestScreenWidthDp = resources.configuration.smallestScreenWidthDp,
             lockPhonePortraitEnabled = mainViewModel.settings.value.lockPhonePortraitEnabled
@@ -139,6 +143,10 @@ class MainActivity : FragmentActivity() {
             val isInTerminalView by mainViewModel.isInTerminalView.collectAsState()
             val showGlobalExtraKeysCustomizationSheet by mainViewModel.showGlobalExtraKeysSheet.collectAsState()
             val appLockState by appLockViewModel.uiState.collectAsState()
+
+            LaunchedEffect(currentSettings.refreshRatePolicy) {
+                refreshRateController?.applyPolicy(currentSettings.refreshRatePolicy)
+            }
 
             LaunchedEffect(configuration.smallestScreenWidthDp, currentSettings.lockPhonePortraitEnabled) {
                 applyDeviceOrientationPolicy(
@@ -392,35 +400,21 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        enableAdaptiveHighRefreshRate()
+        refreshRateController?.applyPolicy(mainViewModel.settings.value.refreshRatePolicy)
         appLockViewModel.refreshAvailability()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            enableAdaptiveHighRefreshRate()
+            refreshRateController?.applyPolicy(mainViewModel.settings.value.refreshRatePolicy)
         }
     }
 
-    /**
-     * Android 16+ (API 36+) 原生高刷新率调度
-     */
-    private fun enableAdaptiveHighRefreshRate() {
-        try {
-            val currentDisplay = display ?: (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
-                ?.getDisplay(Display.DEFAULT_DISPLAY)
-            val supportedModes = currentDisplay?.supportedModes ?: return
-            val maxMode = supportedModes.maxByOrNull { it.refreshRate } ?: return
-            if (maxMode.refreshRate > 60f) {
-                val params = window.attributes
-                params.preferredDisplayModeId = maxMode.modeId
-                params.preferredRefreshRate = maxMode.refreshRate
-                window.attributes = params
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
+    override fun onDestroy() {
+        refreshRateController?.unregister()
+        refreshRateController = null
+        super.onDestroy()
     }
 
     /**

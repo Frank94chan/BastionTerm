@@ -12,7 +12,32 @@ object AppVersion {
     const val RUNTIME_ENV = "JDK 25 / ART 16+ VRR"
     const val SSH_ENGINE = "mwiede JSch 2.28.8 + BouncyCastle 1.87"
     const val CRYPTO_SPECS = "AES-256-GCM / Ed25519 / RSA-4096 / Argon2id"
-    const val RENDER_ENGINE = "Compose Canvas + Hardware Acceleration (120Hz/144Hz LTPO)"
+    const val RENDER_ENGINE = "Compose Canvas + Hardware Acceleration (60Hz-185Hz VRR/ARR)"
+
+    @Volatile
+    var runtimeDisplayBadge: String = "60-185Hz 自适应 VRR"
+        private set
+
+    @Volatile
+    var runtimeDisplaySummary: String = RENDER_ENGINE
+        private set
+
+    @Volatile
+    var runtimeMaxRefreshRateHz: Float = 120f
+        private set
+
+    fun updateRuntimeDisplayInfo(
+        badge: String,
+        summary: String,
+        maxRefreshRateHz: Float
+    ) {
+        if (badge.isNotBlank()) runtimeDisplayBadge = badge
+        if (summary.isNotBlank()) runtimeDisplaySummary = summary
+        runtimeMaxRefreshRateHz = maxRefreshRateHz.coerceIn(
+            DisplayRefreshRatePlanner.MIN_SUPPORTED_HZ,
+            DisplayRefreshRatePlanner.MAX_SUPPORTED_HZ
+        )
+    }
     const val LICENSE_NAME = "GNU GPL v3.0"
     const val SOURCE_REPO_URL = "https://github.com/Frank94Chan/BastionTerm"
     const val SOURCE_REPO_DISPLAY = "github.com/Frank94Chan/BastionTerm"
@@ -72,7 +97,7 @@ object AppVersion {
             appendLine("Git 提交: $gitCommit${if (isDirty) " (存在未提交修改/dirty)" else ""}")
             appendLine("核心引擎: $SSH_ENGINE")
             appendLine("加密体系: $CRYPTO_SPECS")
-            appendLine("渲染管道: $RENDER_ENGINE")
+            appendLine("渲染管道: $runtimeDisplaySummary")
             appendLine("设备型号: $deviceManufacturer $deviceModel".trim())
             appendLine("系统版本: Android $androidRelease (API $sdkInt)")
             appendLine("系统架构: $supportedAbis")

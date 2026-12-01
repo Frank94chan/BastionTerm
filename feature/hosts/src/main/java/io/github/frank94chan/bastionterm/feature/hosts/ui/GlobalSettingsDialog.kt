@@ -85,7 +85,9 @@ import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.designsystem.theme.TerminalColorSchemes
 import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
 import io.github.frank94chan.bastionterm.core.model.AppSettings
+import io.github.frank94chan.bastionterm.core.model.AppVersion
 import io.github.frank94chan.bastionterm.core.model.BackspaceMode
+import io.github.frank94chan.bastionterm.core.model.RefreshRatePolicy
 import io.github.frank94chan.bastionterm.core.model.SelectionHighlightStyle
 import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
@@ -130,6 +132,7 @@ fun GlobalSettingsDialog(
     var antiIdleCustomString by remember(settings.antiIdleCustomString) { mutableStateOf(settings.antiIdleCustomString) }
     var autoReconnectOnNetworkDrop by remember(settings.autoReconnectOnNetworkDrop) { mutableStateOf(settings.autoReconnectOnNetworkDrop) }
     var autoReconnectMaxAttempts by remember(settings.autoReconnectMaxAttempts) { mutableIntStateOf(settings.autoReconnectMaxAttempts) }
+    var refreshRatePolicy by remember(settings.refreshRatePolicy) { mutableStateOf(settings.refreshRatePolicy) }
 
     fun triggerSave() {
         viewModel.updateSettings(
@@ -159,7 +162,8 @@ fun GlobalSettingsDialog(
                 antiIdleIntervalSeconds = antiIdleIntervalSeconds.coerceIn(15, 1800),
                 antiIdleCustomString = antiIdleCustomString,
                 autoReconnectOnNetworkDrop = autoReconnectOnNetworkDrop,
-                autoReconnectMaxAttempts = autoReconnectMaxAttempts.coerceIn(1, 10)
+                autoReconnectMaxAttempts = autoReconnectMaxAttempts.coerceIn(1, 10),
+                refreshRatePolicy = refreshRatePolicy
             )
         )
     }
@@ -823,6 +827,57 @@ fun GlobalSettingsDialog(
                                 },
                                 modifier = Modifier.scale(0.75f)
                             )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "屏幕刷新率调度 (60–185Hz)",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                                )
+                                SingleLineBadge(
+                                    text = AppVersion.runtimeDisplayBadge,
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            Text(
+                                text = refreshRatePolicy.description,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                val policies = RefreshRatePolicy.entries
+                                policies.forEachIndexed { idx, policy ->
+                                    SegmentedButton(
+                                        selected = refreshRatePolicy == policy,
+                                        onClick = {
+                                            refreshRatePolicy = policy
+                                            triggerSave()
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = policies.size)
+                                    ) {
+                                        Text(
+                                            text = policy.label,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

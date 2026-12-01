@@ -336,6 +336,13 @@ enum class SelectionHighlightStyle(val label: String) {
 }
 
 @Serializable
+enum class RefreshRatePolicy(val label: String, val description: String) {
+    ADAPTIVE_VRR("自适应 VRR", "交互与高流输出自动提频至硬件上限，静止智能降频省电"),
+    LOCK_MAX("锁定峰值", "始终锁定同分辨率最高可用刷新率 (支持 60-185Hz)"),
+    POWER_SAVE_60HZ("60Hz 省电", "限制最高 60Hz 刷新率以降低功耗")
+}
+
+@Serializable
 data class AppSettings(
     val defaultFont: String = TerminalFontDefaults.SYSTEM_MONOSPACE,
     val defaultFontSizeSp: Int = 14,
@@ -365,5 +372,6 @@ data class AppSettings(
     val antiIdleIntervalSeconds: Int = 180,
     val antiIdleCustomString: String = "\\n",
     val autoReconnectOnNetworkDrop: Boolean = true,
-    val autoReconnectMaxAttempts: Int = 5
+    val autoReconnectMaxAttempts: Int = 5,
+    val refreshRatePolicy: RefreshRatePolicy = RefreshRatePolicy.ADAPTIVE_VRR
 )

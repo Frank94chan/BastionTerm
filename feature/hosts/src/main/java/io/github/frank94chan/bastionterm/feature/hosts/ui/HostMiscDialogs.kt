@@ -528,7 +528,7 @@ fun AboutAppDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("图形渲染:", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                            Text("120Hz-144Hz LTPO VRR", fontSize = 11.sp, color = LocalSshColors.current.warning, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                            Text(AppVersion.runtimeDisplayBadge, fontSize = 11.sp, color = LocalSshColors.current.warning, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
