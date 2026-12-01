@@ -1,5 +1,10 @@
 package io.github.frank94chan.bastionterm.feature.terminal.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -82,6 +87,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -144,6 +150,7 @@ fun TerminalScreen(
     var selectedText by remember { mutableStateOf("") }
     var selectionStartPt by remember { mutableStateOf(android.graphics.PointF(0f, 0f)) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
+    val currentActiveSession by rememberUpdatedState(activeSession)
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     val systemClipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -567,11 +574,17 @@ fun TerminalScreen(
                                 activeSession.fontSizeSp = computedSp
                             }
                         }
+                        onScrollStateChanged = { lines, px ->
+                            currentActiveSession.scrollOffsetLines = lines
+                            currentActiveSession.scrollOffsetPx = px
+                        }
+                        restoreScrollPosition(activeSession.scrollOffsetLines, activeSession.scrollOffsetPx)
                         tag = activeSession.id
                         terminalViewRef = this
                     }
                 },
                 update = { view ->
+                    val isSessionSwitched = view.tag != activeSession.id
                     view.buffer = activeSession.buffer
                     view.colorSchemeName = effectiveColorScheme
                     view.selectionHighlightStyle = appSettings.selectionHighlightStyle
@@ -595,8 +608,15 @@ fun TerminalScreen(
                     view.highlightRules = effectiveHighlightRules
                     view.searchMatches = searchMatches
                     view.currentSearchMatchIndex = currentMatchIndex
+                    view.onScrollStateChanged = { lines, px ->
+                        currentActiveSession.scrollOffsetLines = lines
+                        currentActiveSession.scrollOffsetPx = px
+                    }
+                    if (isSessionSwitched) {
+                        view.restoreScrollPosition(activeSession.scrollOffsetLines, activeSession.scrollOffsetPx)
+                    }
 
-                    if (view.tag != activeSession.id || activeSession.onOutputReceived == null) {
+                    if (isSessionSwitched || activeSession.onOutputReceived == null) {
                         view.tag = activeSession.id
                         view.onSelectionChanged = { text, startPt, _, isActive ->
                             selectedText = text
@@ -714,6 +734,50 @@ fun TerminalScreen(
                     .align(if (isHandleNearTop) Alignment.BottomCenter else Alignment.TopCenter)
                     .padding(if (isHandleNearTop) androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp) else androidx.compose.foundation.layout.PaddingValues(top = 10.dp))
             )
+
+            // 悬浮「回到底部」快速跳转胶囊
+            val showJumpToBottom = activeSession.scrollOffsetLines > 3 &&
+                !isSelectionActive &&
+                !activeSession.buffer.isAlternateBufferActive &&
+                activeSession.connectionState !is SshConnectionState.Error
+            AnimatedVisibility(
+                visible = showJumpToBottom,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp)
+            ) {
+                Surface(
+                    onClick = { terminalViewRef?.smoothScrollToBottom() },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "回到底部",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
 
             // 连接中浮层
             if (activeSession.connectionState is SshConnectionState.Connecting) {

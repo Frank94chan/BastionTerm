@@ -76,4 +76,32 @@ class TerminalEmulatorSecurityAndVtTest {
         buf.snapshotViewport(scrollOffset = 0, dest = snap)
         assertTrue(snap.rows[0] === row0Ref)
     }
+
+    @Test
+    fun testViewportSnapshotSupportsExtraTopRowAndAlternateScreenIsolation() {
+        val buf = TerminalBuffer(20, 4)
+        val parser = TerminalParser(buf)
+        for (i in 1..8) {
+            parser.feed("line$i\r\n")
+        }
+        val sbSize = buf.getScrollbackSize()
+        assertTrue(sbSize >= 4)
+
+        val snap = TerminalBuffer.ViewportSnapshotState()
+        buf.snapshotViewport(scrollOffset = 0, dest = snap, extraTopRows = 1)
+        assertEquals(5, snap.activeRowCount)
+        assertEquals(5, snap.rows.size)
+        assertEquals(sbSize - 1, snap.startGlobalIndex)
+
+        // At top of scrollback, extraTopRows cannot exceed available lines above start
+        buf.snapshotViewport(scrollOffset = sbSize, dest = snap, extraTopRows = 1)
+        assertEquals(4, snap.activeRowCount)
+        assertEquals(0, snap.startGlobalIndex)
+
+        // Alternate screen isolates scrollback and extraTopRows
+        buf.setAlternateBuffer(true)
+        buf.snapshotViewport(scrollOffset = 2, dest = snap, extraTopRows = 1)
+        assertEquals(0, snap.scrollbackSize)
+        assertEquals(4, snap.activeRowCount)
+    }
 }

@@ -98,6 +98,8 @@ class TerminalSession(
     var currentCols by mutableIntStateOf(initialCols)
     var currentRows by mutableIntStateOf(initialRows)
     var backspaceMode by mutableStateOf(host.backspaceMode)
+    var scrollOffsetLines by mutableIntStateOf(0)
+    var scrollOffsetPx by mutableFloatStateOf(0f)
 
     var isRecording by mutableStateOf(false)
     var recorder: AsciinemaRecorder? = null

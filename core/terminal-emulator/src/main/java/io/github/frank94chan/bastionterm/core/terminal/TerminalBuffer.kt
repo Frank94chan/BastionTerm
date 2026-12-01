@@ -830,27 +830,38 @@ class TerminalBuffer(
         var cursorY: Int = 0,
         var cursorVisible: Boolean = true,
         var columns: Int = 80,
-        var rowCount: Int = 24
+        var rowCount: Int = 24,
+        var activeRowCount: Int = 24,
+        var startGlobalIndex: Int = 0
     )
 
     @Synchronized
-    fun snapshotViewport(scrollOffset: Int, dest: ViewportSnapshotState) {
+    fun snapshotViewport(
+        scrollOffset: Int,
+        dest: ViewportSnapshotState,
+        extraTopRows: Int = 0
+    ) {
         val sbSize = scrollback.size
-        val clampedOffset = scrollOffset.coerceIn(0, sbSize)
-        val startIndex = (sbSize - clampedOffset).coerceIn(0, sbSize)
+        val clampedOffset = if (isAlternateBufferActive) 0 else scrollOffset.coerceIn(0, sbSize)
+        val baseStartIndex = (sbSize - clampedOffset).coerceIn(0, sbSize)
+        val actualExtraTop = if (isAlternateBufferActive) 0 else extraTopRows.coerceIn(0, baseStartIndex)
+        val startIndex = baseStartIndex - actualExtraTop
+        val totalRenderRows = rows + actualExtraTop
 
-        while (dest.rows.size < rows) {
+        while (dest.rows.size < totalRenderRows) {
             dest.rows.add(TerminalLine.createBlank(columns))
             dest.sourceLineIds.add(-1L)
         }
-        while (dest.rows.size > rows) {
+        while (dest.rows.size > totalRenderRows) {
             dest.rows.removeAt(dest.rows.size - 1)
             dest.sourceLineIds.removeAt(dest.sourceLineIds.size - 1)
         }
 
-        for (i in 0 until rows) {
+        for (i in 0 until totalRenderRows) {
             val globalIdx = startIndex + i
-            val srcLine: TerminalLine? = if (globalIdx < sbSize) {
+            val srcLine: TerminalLine? = if (isAlternateBufferActive) {
+                if (i in 0 until rows) alternateScreenLines[i] else null
+            } else if (globalIdx < sbSize) {
                 scrollback[globalIdx]
             } else {
                 val screenIdx = globalIdx - sbSize
@@ -871,12 +882,14 @@ class TerminalBuffer(
             }
         }
 
-        dest.scrollbackSize = sbSize
+        dest.scrollbackSize = if (isAlternateBufferActive) 0 else sbSize
         dest.cursorX = cursorX
         dest.cursorY = cursorY
         dest.cursorVisible = cursorVisible
         dest.columns = columns
         dest.rowCount = rows
+        dest.activeRowCount = totalRenderRows
+        dest.startGlobalIndex = startIndex
     }
 
     @Synchronized

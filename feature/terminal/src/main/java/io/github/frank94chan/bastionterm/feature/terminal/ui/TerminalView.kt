@@ -1,5 +1,6 @@
 package io.github.frank94chan.bastionterm.feature.terminal.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -16,6 +17,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -40,7 +42,9 @@ import io.github.frank94chan.bastionterm.feature.terminal.font.FontManager
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * 高性能原生 Android SSH 终端渲染与交互视口视图：
@@ -222,15 +226,51 @@ class TerminalView @JvmOverloads constructor(
         val endCol: Int
     )
 
-    var scrollOffset: Int = 0
+    private var _scrollOffset: Int = 0
+    private var scrollOffsetPx: Float = 0f
+    private var subLineOffsetPx: Float = 0f
+
+    var scrollOffset: Int
+        get() = _scrollOffset
         set(value) {
             val maxOffset = buffer.getScrollbackSize()
             val clamped = value.coerceIn(0, maxOffset)
-            if (field != clamped) {
-                field = clamped
+            if (charHeightPx > 0f) {
+                setScrollPositionPx(clamped * charHeightPx, revealScrollbar = clamped != _scrollOffset)
+            } else if (_scrollOffset != clamped) {
+                _scrollOffset = clamped
+                scrollOffsetPx = 0f
+                subLineOffsetPx = 0f
+                onScrollStateChanged?.invoke(clamped, 0f)
                 postInvalidateOnAnimation()
             }
         }
+
+    var onScrollStateChanged: ((scrollOffsetLines: Int, scrollOffsetPx: Float) -> Unit)? = null
+
+    private fun setScrollPositionPx(
+        targetPx: Float,
+        revealScrollbar: Boolean = true,
+        forceNotify: Boolean = true
+    ) {
+        val maxOffset = buffer.getScrollbackSize()
+        val decomposed = TerminalScrollMath.decomposePixelOffset(targetPx, charHeightPx, maxOffset)
+        val changed = decomposed.clampedPx != scrollOffsetPx || decomposed.lineOffset != _scrollOffset
+        scrollOffsetPx = decomposed.clampedPx
+        subLineOffsetPx = decomposed.subLinePx
+        _scrollOffset = decomposed.lineOffset
+        if (changed) {
+            if (forceNotify) {
+                onScrollStateChanged?.invoke(decomposed.lineOffset, decomposed.clampedPx)
+            }
+            if (revealScrollbar && maxOffset > 0 && !buffer.isAlternateBufferActive) {
+                showScrollbar()
+            }
+            postInvalidateOnAnimation()
+        } else if (revealScrollbar && maxOffset > 0 && !buffer.isAlternateBufferActive) {
+            showScrollbar()
+        }
+    }
 
     var searchMatches: List<TerminalSearchMatch> = emptyList()
         set(value) {
@@ -247,18 +287,54 @@ class TerminalView @JvmOverloads constructor(
         }
 
     fun scrollToLine(globalLineIndex: Int) {
+        scroller.forceFinished(true)
+        residualFlingVelocity = 0f
+        altFlingActive = false
         val scrollbackSize = buffer.getScrollbackSize()
         val targetRowInScreen = (buffer.rows / 3).coerceAtLeast(0)
         val targetStartIndex = (globalLineIndex - targetRowInScreen).coerceAtLeast(0)
         val newOffset = (scrollbackSize - targetStartIndex).coerceIn(0, scrollbackSize)
-        scrollOffset = newOffset
-        postInvalidateOnAnimation()
+        setScrollPositionPx(newOffset * charHeightPx, revealScrollbar = true)
     }
 
     fun scrollToBottom() {
-        if (scrollOffset != 0) {
-            scrollOffset = 0
-            postInvalidateOnAnimation()
+        scroller.forceFinished(true)
+        residualFlingVelocity = 0f
+        altFlingActive = false
+        if (scrollOffsetPx != 0f || scrollOffset != 0) {
+            setScrollPositionPx(0f, revealScrollbar = false)
+        }
+    }
+
+    fun smoothScrollToBottom() {
+        scroller.forceFinished(true)
+        residualFlingVelocity = 0f
+        altFlingActive = false
+        val startY = scrollOffsetPx.roundToInt()
+        if (startY <= 0) {
+            setScrollPositionPx(0f, revealScrollbar = false)
+            return
+        }
+        scroller.startScroll(0, startY, 0, -startY, 260)
+        showScrollbar()
+        postInvalidateOnAnimation()
+    }
+
+    fun restoreScrollPosition(lines: Int, px: Float) {
+        scroller.forceFinished(true)
+        residualFlingVelocity = 0f
+        altFlingActive = false
+        isDraggingScrollbar = false
+        scrollbarDragMoved = false
+        val maxOffset = buffer.getScrollbackSize()
+        val targetPx = if (charHeightPx > 0f) {
+            if (px > 0f) px else lines.coerceIn(0, maxOffset) * charHeightPx
+        } else {
+            0f
+        }
+        setScrollPositionPx(targetPx, revealScrollbar = false, forceNotify = false)
+        if (charHeightPx <= 0f) {
+            scrollOffset = lines
         }
     }
 
@@ -312,9 +388,25 @@ class TerminalView @JvmOverloads constructor(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingPtyResizeRunnable: Runnable? = null
-    private var accumulatedScrollY = 0f
 
-    private val scroller = OverScroller(context)
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val maxFlingVelocityPx = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat() * 3f
+    private val scroller = OverScroller(context).apply {
+        setFriction(ViewConfiguration.getScrollFriction() * 0.45f)
+    }
+    private var residualFlingVelocity = 0f
+    private var lastFlingSign = 1f
+    private var altFlingActive = false
+    private var altFlingLastY = 0
+    private var accumulatedAltScrollY = 0f
+
+    private var scrollbarAlpha = 0f
+    private var isDraggingScrollbar = false
+    private var scrollbarDragMoved = false
+    private var scrollbarDownY = 0f
+    private var scrollbarFadeAnimator: ValueAnimator? = null
+    private val scrollbarFadeRunnable = Runnable { startScrollbarFadeOut() }
+
     private val gestureDetector: GestureDetector
     private val scaleGestureDetector: ScaleGestureDetector
 
@@ -363,9 +455,18 @@ class TerminalView @JvmOverloads constructor(
 
         gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean {
+                accumulatedAltScrollY = 0f
                 if (!scroller.isFinished) {
+                    residualFlingVelocity = if (!altFlingActive && !buffer.isAlternateBufferActive) {
+                        scroller.currVelocity * lastFlingSign
+                    } else {
+                        0f
+                    }
                     scroller.forceFinished(true)
+                } else {
+                    residualFlingVelocity = 0f
                 }
+                altFlingActive = false
                 return true
             }
 
@@ -381,11 +482,7 @@ class TerminalView @JvmOverloads constructor(
 
             override fun onLongPress(e: MotionEvent) {
                 if (charWidthPx <= 0f || charHeightPx <= 0f) return
-                val col = (e.x / charWidthPx).toInt().coerceIn(0, buffer.columns - 1)
-                val row = (e.y / charHeightPx).toInt().coerceIn(0, buffer.rows - 1)
-                val scrollbackSize = buffer.getScrollbackSize()
-                val totalLines = buffer.getTotalLineCount()
-                val globalLine = (scrollbackSize - scrollOffset + row).coerceIn(0, (totalLines - 1).coerceAtLeast(0))
+                val (globalLine, col) = screenPointToBufferCell(e.x, e.y)
 
                 val bounds = buffer.getWordBounds(globalLine, col)
                 selectionStartLine = globalLine
@@ -404,32 +501,54 @@ class TerminalView @JvmOverloads constructor(
 
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
                 if (isSelectionActive && activeDragHandle != DragHandle.NONE) return true
+                if (charHeightPx <= 0f) return true
+                if (buffer.isAlternateBufferActive) {
+                    handleAlternateScreenDrag(distanceY)
+                    return true
+                }
                 val maxOffset = buffer.getScrollbackSize()
-                if (maxOffset > 0 && charHeightPx > 0f) {
-                    accumulatedScrollY += distanceY
-                    val lines = (accumulatedScrollY / charHeightPx).toInt()
-                    if (lines != 0) {
-                        val newOffset = (scrollOffset - lines).coerceIn(0, maxOffset)
-                        if (newOffset != scrollOffset) {
-                            scrollOffset = newOffset
-                        }
-                        accumulatedScrollY -= lines * charHeightPx
+                if (maxOffset > 0) {
+                    // distanceY = prevY - currY: dragging down gives negative distanceY, which increases scrollOffsetPx
+                    if (residualFlingVelocity * (-distanceY) < 0f) {
+                        residualFlingVelocity = 0f
                     }
+                    setScrollPositionPx(scrollOffsetPx - distanceY)
                 }
                 return true
             }
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
                 if (isSelectionActive && activeDragHandle != DragHandle.NONE) return false
+                if (charHeightPx <= 0f) return false
+                if (buffer.isAlternateBufferActive) {
+                    altFlingActive = true
+                    altFlingLastY = 0
+                    val maxAltPx = (buffer.rows * 4 * charHeightPx).roundToInt().coerceAtLeast(1000)
+                    val clampedV = velocityY.coerceIn(-maxFlingVelocityPx, maxFlingVelocityPx).roundToInt()
+                    scroller.forceFinished(true)
+                    scroller.fling(0, 0, 0, clampedV, 0, 0, -maxAltPx, maxAltPx)
+                    postInvalidateOnAnimation()
+                    return true
+                }
                 val maxOffset = buffer.getScrollbackSize()
-                if (maxOffset <= 0 || charHeightPx <= 0f) return false
+                if (maxOffset <= 0) return false
+                val maxPx = (maxOffset * charHeightPx).roundToInt()
+                val combinedV = TerminalScrollMath.combineFlingVelocity(
+                    newVelocityY = velocityY,
+                    residualVelocityY = residualFlingVelocity,
+                    maxVelocityPx = maxFlingVelocityPx
+                )
+                residualFlingVelocity = 0f
+                lastFlingSign = if (combinedV >= 0f) 1f else -1f
+                altFlingActive = false
                 scroller.forceFinished(true)
                 scroller.fling(
-                    0, scrollOffset,
-                    0, (distanceToLines(-velocityY)).toInt(),
+                    0, scrollOffsetPx.roundToInt(),
+                    0, combinedV.roundToInt(),
                     0, 0,
-                    0, maxOffset
+                    0, maxPx
                 )
+                showScrollbar()
                 postInvalidateOnAnimation()
                 return true
             }
@@ -500,17 +619,89 @@ class TerminalView @JvmOverloads constructor(
         }
     }
 
-    private fun distanceToLines(velocityPx: Float): Float = (velocityPx / charHeightPx) * 0.75f
+    private fun handleAlternateScreenDrag(distanceY: Float) {
+        if (charHeightPx <= 0f) return
+        accumulatedAltScrollY += distanceY
+        val stepPx = charHeightPx * 1.1f
+        val lines = (accumulatedAltScrollY / stepPx).toInt()
+        if (lines != 0) {
+            if (lines > 0) {
+                sendAlternateScrollSteps(upCount = 0, downCount = lines.coerceAtMost(12))
+            } else {
+                sendAlternateScrollSteps(upCount = (-lines).coerceAtMost(12), downCount = 0)
+            }
+            accumulatedAltScrollY -= lines * stepPx
+        }
+    }
+
+    private fun sendAlternateScrollSteps(upCount: Int, downCount: Int) {
+        val activeTransport = transport ?: return
+        if (upCount > 0) {
+            val seq = buildArrowSequence(KeyEvent.KEYCODE_DPAD_UP) ?: return
+            activeTransport.write(seq.repeat(upCount))
+        }
+        if (downCount > 0) {
+            val seq = buildArrowSequence(KeyEvent.KEYCODE_DPAD_DOWN) ?: return
+            activeTransport.write(seq.repeat(downCount))
+        }
+    }
+
+    private fun showScrollbar() {
+        mainHandler.removeCallbacks(scrollbarFadeRunnable)
+        scrollbarFadeAnimator?.cancel()
+        scrollbarAlpha = 1f
+        if (!isDraggingScrollbar) {
+            mainHandler.postDelayed(scrollbarFadeRunnable, 1500L)
+        }
+        postInvalidateOnAnimation()
+    }
+
+    private fun scheduleScrollbarFade() {
+        mainHandler.removeCallbacks(scrollbarFadeRunnable)
+        mainHandler.postDelayed(scrollbarFadeRunnable, 1500L)
+    }
+
+    private fun startScrollbarFadeOut() {
+        if (isDraggingScrollbar) return
+        scrollbarFadeAnimator?.cancel()
+        if (scrollbarAlpha <= 0f) return
+        scrollbarFadeAnimator = ValueAnimator.ofFloat(scrollbarAlpha, 0f).apply {
+            duration = 250L
+            addUpdateListener { anim ->
+                scrollbarAlpha = anim.animatedValue as Float
+                postInvalidateOnAnimation()
+            }
+            start()
+        }
+    }
 
     override fun computeScroll() {
         super.computeScroll()
         if (scroller.computeScrollOffset()) {
-            val maxOffset = buffer.getScrollbackSize()
-            val newOffset = scroller.currY.coerceIn(0, maxOffset)
-            if (newOffset != scrollOffset) {
-                scrollOffset = newOffset
+            if (altFlingActive) {
+                if (!buffer.isAlternateBufferActive || charHeightPx <= 0f) {
+                    scroller.forceFinished(true)
+                    altFlingActive = false
+                    return
+                }
+                val currY = scroller.currY
+                val stepPx = charHeightPx * 1.15f
+                val deltaLines = ((currY - altFlingLastY) / stepPx).toInt()
+                if (deltaLines != 0) {
+                    altFlingLastY += (deltaLines * stepPx).roundToInt()
+                    if (deltaLines > 0) {
+                        sendAlternateScrollSteps(upCount = deltaLines.coerceAtMost(12), downCount = 0)
+                    } else {
+                        sendAlternateScrollSteps(upCount = 0, downCount = (-deltaLines).coerceAtMost(12))
+                    }
+                }
+                postInvalidateOnAnimation()
+            } else {
+                setScrollPositionPx(scroller.currY.toFloat())
+                postInvalidateOnAnimation()
             }
-            postInvalidateOnAnimation()
+        } else if (altFlingActive) {
+            altFlingActive = false
         }
     }
 
@@ -534,7 +725,10 @@ class TerminalView @JvmOverloads constructor(
         super.onDetachedFromWindow()
         redrawPending.set(false)
         mainHandler.removeCallbacks(cursorBlinkRunnable)
+        mainHandler.removeCallbacks(scrollbarFadeRunnable)
+        scrollbarFadeAnimator?.cancel()
         scroller.forceFinished(true)
+        altFlingActive = false
         stopEdgeScroll()
     }
 
@@ -628,6 +822,13 @@ class TerminalView @JvmOverloads constructor(
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
+            val prevCharHeight = charHeightPx
+            val prevLineRatio = if (prevCharHeight > 0f && scrollOffsetPx > 0f) {
+                scrollOffsetPx / prevCharHeight
+            } else {
+                _scrollOffset.toFloat()
+            }
+
             val metrics = resources.displayMetrics
             fun spToPx(sp: Float): Float = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, metrics)
 
@@ -654,6 +855,9 @@ class TerminalView @JvmOverloads constructor(
                 buffer.resize(cols, rows)
                 lineHighlightCache.evictAll()
                 onDimensionsChangedListener?.invoke(cols, rows, fontSizeSp)
+            }
+            if (prevLineRatio > 0f || scrollOffsetPx > 0f) {
+                setScrollPositionPx(prevLineRatio * charHeightPx, revealScrollbar = false, forceNotify = false)
             }
         } finally {
             isRecalculating = false
@@ -807,10 +1011,16 @@ class TerminalView @JvmOverloads constructor(
         val scheme = activeColorScheme
         canvas.drawColor(scheme.backgroundArgb)
 
-        buffer.snapshotViewport(scrollOffset, snapshotState)
+        val isAltActive = buffer.isAlternateBufferActive
+        val effectiveScrollOffset = if (isAltActive) 0 else scrollOffset
+        val effectiveSubLinePx = if (isAltActive) 0f else subLineOffsetPx
+        val extraTopRows = if (effectiveSubLinePx > 0.5f) 1 else 0
+
+        buffer.snapshotViewport(effectiveScrollOffset, snapshotState, extraTopRows = extraTopRows)
         val visibleLines = snapshotState.rows
         val scrollbackSize = snapshotState.scrollbackSize
-        val startGlobalIndex = (scrollbackSize - scrollOffset).coerceIn(0, scrollbackSize)
+        val actualExtraTop = (snapshotState.activeRowCount - snapshotState.rowCount).coerceAtLeast(0)
+        val renderTopOffsetPx = effectiveSubLinePx - actualExtraTop * charHeightPx
 
         val fontMetrics = textPaint.fontMetrics
         val textVerticalOffset = -fontMetrics.ascent + (charHeightPx - (fontMetrics.descent - fontMetrics.ascent)) / 2f
@@ -836,13 +1046,13 @@ class TerminalView @JvmOverloads constructor(
         val selectionVisuals = activeSelectionVisuals
         val selectionEdgeThicknessPx = (resources.displayMetrics.density * 1.15f).coerceAtLeast(1.5f)
 
-        for (y in 0 until snapshotState.rowCount) {
+        for (y in 0 until snapshotState.activeRowCount) {
             if (y >= visibleLines.size) break
             val line = visibleLines[y]
             val row = line.cells
-            val posY = y * charHeightPx
+            val posY = y * charHeightPx + renderTopOffsetPx
             val baseline = posY + textVerticalOffset
-            val currentGlobalLine = startGlobalIndex + y
+            val currentGlobalLine = snapshotState.startGlobalIndex + y
 
             val sourceId = if (y < snapshotState.sourceLineIds.size) snapshotState.sourceLineIds[y] else -1L
             val highlightEntry = if (sourceId >= 0) getOrComputeLineHighlight(sourceId, line) else null
@@ -1033,15 +1243,16 @@ class TerminalView @JvmOverloads constructor(
             }
         }
 
-        if (scrollOffset == 0 && !isSelectionActive && snapshotState.cursorVisible) {
+        if (effectiveScrollOffset == 0 && !isSelectionActive && snapshotState.cursorVisible) {
             val cX = snapshotState.cursorX
             val cY = snapshotState.cursorY
             val cursorLeft = cX * charWidthPx
-            val cursorTop = cY * charHeightPx
+            val cursorTop = cY * charHeightPx + effectiveSubLinePx
+            val cursorSnapshotRow = actualExtraTop + cY
 
             if (!cursorBlinkingEnabled || isCursorVisible) {
-                val cursorCell = if (cY in visibleLines.indices && cX in visibleLines[cY].cells.indices) {
-                    visibleLines[cY].cells[cX]
+                val cursorCell = if (cursorSnapshotRow in visibleLines.indices && cX in visibleLines[cursorSnapshotRow].cells.indices) {
+                    visibleLines[cursorSnapshotRow].cells[cX]
                 } else null
                 val cursorWidth = if (cursorCell?.width == 2) charWidthPx * 2f else charWidthPx
 
@@ -1056,7 +1267,7 @@ class TerminalView @JvmOverloads constructor(
 
             // Render local IME composing preview or Mosh echo prediction at cursor without waiting for round-trip
             val composing = composingOverlayText
-            if (composing.isNotEmpty() && charWidthPx > 0f && cY in visibleLines.indices) {
+            if (composing.isNotEmpty() && charWidthPx > 0f && cursorSnapshotRow in visibleLines.indices) {
                 drawCursorOverlayText(
                     canvas = canvas,
                     text = composing,
@@ -1069,7 +1280,7 @@ class TerminalView @JvmOverloads constructor(
                 )
             } else {
                 val overlay = predictedEchoOverlay
-                if (overlay.isNotEmpty() && charWidthPx > 0f && cY in visibleLines.indices) {
+                if (overlay.isNotEmpty() && charWidthPx > 0f && cursorSnapshotRow in visibleLines.indices) {
                     drawCursorOverlayText(
                         canvas = canvas,
                         text = overlay,
@@ -1084,18 +1295,31 @@ class TerminalView @JvmOverloads constructor(
             }
         }
 
-        if (scrollbackSize > 0) {
+        if (scrollbackSize > 0 && (scrollbarAlpha > 0.01f || isDraggingScrollbar)) {
             val totalLines = scrollbackSize + snapshotState.rowCount
             val viewHeight = height.toFloat()
-            if (viewHeight > 0f && totalLines > 0) {
-                val thumbHeight = ((snapshotState.rowCount.toFloat() / totalLines.toFloat()) * viewHeight).coerceIn(36f, viewHeight)
-                val maxScrollDistance = viewHeight - thumbHeight
-                val currentRatio = (scrollbackSize - scrollOffset).toFloat() / scrollbackSize.toFloat()
-                val thumbTop = currentRatio * maxScrollDistance
-                val scrollbarW = 6f
-                val scrollbarR = width.toFloat() - 4f
+            val maxScrollPx = scrollbackSize * charHeightPx
+            if (viewHeight > 0f && totalLines > 0 && maxScrollPx > 0f) {
+                val density = resources.displayMetrics.density
+                val geom = TerminalScrollMath.computeScrollbarGeometry(
+                    scrollOffsetPx = scrollOffsetPx,
+                    maxScrollPx = maxScrollPx,
+                    visibleRows = snapshotState.rowCount,
+                    totalLines = totalLines,
+                    viewHeight = viewHeight,
+                    minThumbHeightPx = 32f * density
+                )
+                val scrollbarW = if (isDraggingScrollbar) 7.5f * density else 3.5f * density
+                val scrollbarR = width.toFloat() - 3f * density
                 val scrollbarL = scrollbarR - scrollbarW
-                canvas.drawRoundRect(scrollbarL, thumbTop, scrollbarR, thumbTop + thumbHeight, 3f, 3f, scrollbarPaint)
+                val radius = scrollbarW / 2f
+                scrollbarPaint.color = if (isDraggingScrollbar) {
+                    (activeColorScheme.accentArgb and 0x00FF_FFFF) or (0xDC shl 24)
+                } else {
+                    val alphaByte = (0x75 * scrollbarAlpha.coerceIn(0f, 1f)).toInt().coerceIn(0, 255)
+                    (activeColorScheme.foregroundArgb and 0x00FF_FFFF) or (alphaByte shl 24)
+                }
+                canvas.drawRoundRect(scrollbarL, geom.thumbTop, scrollbarR, geom.thumbTop + geom.thumbHeight, radius, radius, scrollbarPaint)
             }
         }
     }
@@ -1154,6 +1378,10 @@ class TerminalView @JvmOverloads constructor(
             }
         }
 
+        if (handleScrollbarTouchEvent(event)) {
+            return true
+        }
+
         singleTapTriggered = false
         gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP && singleTapTriggered) {
@@ -1162,13 +1390,103 @@ class TerminalView @JvmOverloads constructor(
         return true
     }
 
-    private fun updateSelectionCoordinates(x: Float, y: Float) {
-        if (charWidthPx <= 0f || charHeightPx <= 0f) return
-        val col = (x / charWidthPx).toInt().coerceIn(0, buffer.columns - 1)
-        val row = (y / charHeightPx).toInt().coerceIn(0, buffer.rows - 1)
+    private fun handleScrollbarTouchEvent(event: MotionEvent): Boolean {
+        if (isSelectionActive || buffer.isAlternateBufferActive || charHeightPx <= 0f || height <= 0) {
+            if (isDraggingScrollbar) {
+                isDraggingScrollbar = false
+                scrollbarDragMoved = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                scheduleScrollbarFade()
+            }
+            return false
+        }
+        val scrollbackSize = buffer.getScrollbackSize()
+        if (scrollbackSize <= 0) return false
+
+        val density = resources.displayMetrics.density
+        val viewHeight = height.toFloat()
+        val maxScrollPx = scrollbackSize * charHeightPx
+        val totalLines = scrollbackSize + buffer.rows
+        val geom = TerminalScrollMath.computeScrollbarGeometry(
+            scrollOffsetPx = scrollOffsetPx,
+            maxScrollPx = maxScrollPx,
+            visibleRows = buffer.rows,
+            totalLines = totalLines,
+            viewHeight = viewHeight,
+            minThumbHeightPx = 32f * density
+        )
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val edgeZonePx = 28f * density
+                val thumbHitPadPx = 24f * density
+                val nearThumb = event.y in (geom.thumbTop - thumbHitPadPx)..(geom.thumbTop + geom.thumbHeight + thumbHitPadPx)
+                if (event.x >= width - edgeZonePx && (nearThumb || scrollbarAlpha > 0.05f)) {
+                    isDraggingScrollbar = true
+                    scrollbarDragMoved = false
+                    scrollbarDownY = event.y
+                    scroller.forceFinished(true)
+                    residualFlingVelocity = 0f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    showScrollbar()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDraggingScrollbar) {
+                    if (!scrollbarDragMoved && abs(event.y - scrollbarDownY) > touchSlopPx * 0.5f) {
+                        scrollbarDragMoved = true
+                    }
+                    if (scrollbarDragMoved) {
+                        val targetPx = TerminalScrollMath.thumbYToScrollOffsetPx(
+                            touchY = event.y,
+                            viewHeight = viewHeight,
+                            thumbHeight = geom.thumbHeight,
+                            maxScrollPx = maxScrollPx
+                        )
+                        setScrollPositionPx(targetPx)
+                    }
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isDraggingScrollbar) {
+                    val wasMoved = scrollbarDragMoved
+                    isDraggingScrollbar = false
+                    scrollbarDragMoved = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    scheduleScrollbarFade()
+                    if (!wasMoved && event.actionMasked == MotionEvent.ACTION_UP) {
+                        showSoftKeyboard()
+                        performClick()
+                    }
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun screenPointToBufferCell(x: Float, y: Float): Pair<Int, Int> {
+        val col = (x / charWidthPx).toInt().coerceIn(0, (buffer.columns - 1).coerceAtLeast(0))
         val scrollbackSize = buffer.getScrollbackSize()
         val totalLines = buffer.getTotalLineCount()
-        val globalLine = (scrollbackSize - scrollOffset + row).coerceIn(0, (totalLines - 1).coerceAtLeast(0))
+        val isAlt = buffer.isAlternateBufferActive
+        val baseStart = if (isAlt) scrollbackSize else (scrollbackSize - scrollOffset)
+        val effectiveSubLine = if (isAlt) 0f else subLineOffsetPx
+        val rowFromBase = floor(((y - effectiveSubLine) / charHeightPx).toDouble()).toInt()
+        val globalLine = if (isAlt) {
+            (scrollbackSize + rowFromBase.coerceIn(0, (buffer.rows - 1).coerceAtLeast(0)))
+                .coerceIn(0, (totalLines - 1).coerceAtLeast(0))
+        } else {
+            (baseStart + rowFromBase).coerceIn(0, (totalLines - 1).coerceAtLeast(0))
+        }
+        return Pair(globalLine, col)
+    }
+
+    private fun updateSelectionCoordinates(x: Float, y: Float) {
+        if (charWidthPx <= 0f || charHeightPx <= 0f) return
+        val (globalLine, col) = screenPointToBufferCell(x, y)
 
         if (activeDragHandle == DragHandle.START) {
             selectionStartLine = globalLine
