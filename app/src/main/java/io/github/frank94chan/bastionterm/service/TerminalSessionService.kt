@@ -42,6 +42,8 @@ class TerminalSessionService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var keepAliveScheduler: ScheduledExecutorService? = null
     @Volatile
+    private var currentPulseIntervalSeconds: Long = KEEPALIVE_PULSE_INTERVAL_SECONDS
+    @Volatile
     private var lastNetworkCapabilitiesTriggerMs: Long = 0L
     var isForegroundActive = false
         private set
@@ -131,12 +133,13 @@ class TerminalSessionService : Service() {
         activeSummary = summary
         lastActiveCount = safeCount
         lastActiveSummary = summary
+        ensureKeepAliveScheduler(forceRescheduleIfChanged = true)
         return safeStartForeground(buildNotification(safeCount, summary))
     }
 
     private fun updateActiveNotificationInPlace(sessionCount: Int, summary: String) {
         acquireLocks()
-        ensureKeepAliveScheduler()
+        ensureKeepAliveScheduler(forceRescheduleIfChanged = true)
         activeSessionCount = sessionCount
         activeSummary = summary
         lastActiveCount = sessionCount
@@ -164,8 +167,21 @@ class TerminalSessionService : Service() {
         }
     }
 
-    private fun ensureKeepAliveScheduler() {
-        if (keepAliveScheduler != null) return
+    private fun resolveTargetPulseIntervalSeconds(): Long {
+        return (recommendedPulseIntervalProvider?.invoke()
+            ?: TerminalSessionManager.activeInstanceOrNull()?.recommendedKeepAlivePulseIntervalSeconds()
+            ?: KEEPALIVE_PULSE_INTERVAL_SECONDS).coerceIn(5L, KEEPALIVE_PULSE_INTERVAL_SECONDS)
+    }
+
+    private fun ensureKeepAliveScheduler(forceRescheduleIfChanged: Boolean = false) {
+        val targetInterval = resolveTargetPulseIntervalSeconds()
+        if (keepAliveScheduler != null) {
+            if (!forceRescheduleIfChanged || targetInterval == currentPulseIntervalSeconds) {
+                return
+            }
+            stopKeepAliveScheduler()
+        }
+        currentPulseIntervalSeconds = targetInterval
         val executor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "SshServiceKeepAlivePulse").apply { isDaemon = true }
         }
@@ -188,8 +204,8 @@ class TerminalSessionService : Service() {
                     android.util.Log.w("TerminalSessionService", "Background keep-alive pulse warning: ${t.message}")
                 }
             },
-            KEEPALIVE_PULSE_INTERVAL_SECONDS,
-            KEEPALIVE_PULSE_INTERVAL_SECONDS,
+            targetInterval,
+            targetInterval,
             TimeUnit.SECONDS
         )
     }
@@ -460,6 +476,9 @@ class TerminalSessionService : Service() {
 
         @Volatile
         var keepAlivePulseHandler: (() -> Unit)? = null
+
+        @Volatile
+        var recommendedPulseIntervalProvider: (() -> Long)? = null
 
         @Volatile
         var networkChangedHandler: ((Boolean) -> Unit)? = null

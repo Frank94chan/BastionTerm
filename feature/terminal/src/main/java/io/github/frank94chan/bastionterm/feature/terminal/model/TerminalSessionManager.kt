@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.frank94chan.bastionterm.core.domain.repository.SerialPortGateway
+import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
 import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
@@ -27,6 +28,7 @@ import io.github.frank94chan.bastionterm.core.network.telnet.TelnetTerminalTrans
 import io.github.frank94chan.bastionterm.core.network.transport.SshTerminalTransport
 import io.github.frank94chan.bastionterm.core.network.transport.TerminalTransport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 /**
@@ -54,10 +57,14 @@ class TerminalSessionManager(
     var localShellWorkingDir: File? = null,
     var rttHudEnabledProvider: (() -> Boolean)? = null,
     var onSelectSerialDevice: (suspend (List<UsbSerialDeviceDescriptor>) -> UsbSerialDeviceDescriptor?)? = null,
-    var appSettingsProvider: (() -> AppSettings)? = null
+    var appSettingsProvider: (() -> AppSettings)? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     companion object {
         private const val RTT_PROBE_INTERVAL_MS = 5000L
+        private const val KEEPALIVE_TIMEOUT_GRACE_MS = 5_000L
+        private const val MIN_SERVICE_PULSE_SECONDS = 5L
+        private const val MAX_SERVICE_PULSE_SECONDS = 25L
 
         internal fun monotonicNowMs(): Long = try {
             android.os.SystemClock.elapsedRealtime()
@@ -120,51 +127,95 @@ class TerminalSessionManager(
 
     var onSessionsChanged: ((sessions: List<TerminalSession>) -> Unit)? = null
 
+    private fun isKeepAliveEligibleProtocol(protocol: ConnectionProtocol): Boolean {
+        return protocol == ConnectionProtocol.SSH2 ||
+            protocol == ConnectionProtocol.TELNET ||
+            protocol == ConnectionProtocol.MOSH
+    }
+
+    private fun probeAndRecoverSessionAsync(session: TerminalSession, transport: TerminalTransport) {
+        if (!session.keepAliveProbeInFlight.compareAndSet(false, true)) {
+            return
+        }
+        scope.launch(ioDispatcher) {
+            try {
+                maybeDispatchAntiIdle(session, transport)
+                val timeoutMs = session.host.keepAliveIntervalSeconds.coerceIn(5, 60) * 1000L + KEEPALIVE_TIMEOUT_GRACE_MS
+                val alive = withTimeoutOrNull(timeoutMs) {
+                    runCatching { transport.sendKeepAlive() }.getOrDefault(false)
+                } ?: false
+                if (!alive && !session.userDisconnected) {
+                    // Explicitly tear down dead/half-open socket so read loop wakes up for recovery.
+                    runCatching { transport.disconnect() }
+                }
+            } finally {
+                session.keepAliveProbeInFlight.set(false)
+            }
+        }
+    }
+
     fun notifyNetworkChanged(networkAvailable: Boolean = true) {
         val snapshot = runCatching { sessions.toList() }.getOrDefault(emptyList())
         snapshot.forEach { session ->
             runCatching { session.transport?.onNetworkChanged() }
         }
         if (networkAvailable) {
-            scope.launch(Dispatchers.IO) {
-                snapshot.forEach { session ->
-                    val transport = session.transport
-                    if (session.host.protocol == ConnectionProtocol.SSH2 &&
-                        session.connectionState is SshConnectionState.Connected &&
-                        transport != null
-                    ) {
-                        val alive = runCatching { transport.sendKeepAlive() }.getOrDefault(false)
-                        if (!alive && !session.userDisconnected) {
-                            runCatching { transport.disconnect() }
-                        }
-                    }
+            snapshot.forEach { session ->
+                val transport = session.transport ?: return@forEach
+                if ((session.host.protocol == ConnectionProtocol.SSH2 || session.host.protocol == ConnectionProtocol.TELNET) &&
+                    session.connectionState is SshConnectionState.Connected &&
+                    !session.userDisconnected
+                ) {
+                    probeAndRecoverSessionAsync(session, transport)
                 }
             }
         }
     }
 
     /**
-     * 前台保活服务 (TerminalSessionService) 在 WakeLock 保护下周期触发的保活脉冲：
-     * 即使后台协程挂起或屏幕熄灭，也强制推进协议心跳、跳板机探测及按需 VTY 防空闲写入。
+     * 前台保活服务 (TerminalSessionService) 在 WakeLock 保护下周期触发的并发保活脉冲：
+     * - 为每个活跃 Tab（含非前台后台 Tab）独立协程并发探活，避免单个死链阻塞其余 Tab；
+     * - 覆盖 SSH2、Telnet 与 Mosh（UDP NAT 保活），并按需触发 VTY 防空闲写入。
      */
     fun performBackgroundKeepAliveTick() {
         val snapshot = runCatching { sessions.toList() }.getOrDefault(emptyList())
         if (snapshot.isEmpty()) return
-        scope.launch(Dispatchers.IO) {
-            snapshot.forEach { session ->
-                if (session.host.protocol != ConnectionProtocol.SSH2) return@forEach
-                val transport = session.transport ?: return@forEach
-                if (session.connectionState !is SshConnectionState.Connected || session.userDisconnected) {
-                    return@forEach
-                }
-                maybeDispatchAntiIdle(session, transport)
-                val alive = runCatching { transport.sendKeepAlive() }.getOrDefault(false)
-                if (!alive && !session.userDisconnected) {
-                    // Explicitly tear down dead/half-open socket so read loop wakes up for recovery.
-                    runCatching { transport.disconnect() }
+        snapshot.forEach { session ->
+            if (!isKeepAliveEligibleProtocol(session.host.protocol)) return@forEach
+            val transport = session.transport ?: return@forEach
+            if (session.connectionState !is SshConnectionState.Connected || session.userDisconnected) {
+                return@forEach
+            }
+            probeAndRecoverSessionAsync(session, transport)
+        }
+    }
+
+    /**
+     * 计算所有活跃会话中最紧凑的保活脉冲周期（秒），供前台服务动态调整唤醒节拍。
+     */
+    fun recommendedKeepAlivePulseIntervalSeconds(): Long {
+        val snapshot = runCatching { sessions.toList() }.getOrDefault(emptyList())
+        val settings = appSettingsProvider?.invoke() ?: AppSettings()
+        val minSeconds = snapshot
+            .filter { it.isLiveConnection }
+            .mapNotNull { session ->
+                when (session.host.protocol) {
+                    ConnectionProtocol.SSH2, ConnectionProtocol.TELNET -> {
+                        val keepAliveSec = session.host.keepAliveIntervalSeconds.coerceIn(5, 60).toLong()
+                        val antiIdleCfg = KeepAliveAntiIdlePolicy.resolveEffectiveConfig(session.host, settings)
+                        if (antiIdleCfg.mode != AntiIdleMode.PROTOCOL_ONLY) {
+                            minOf(keepAliveSec, antiIdleCfg.intervalSeconds.toLong())
+                        } else {
+                            keepAliveSec
+                        }
+                    }
+                    ConnectionProtocol.MOSH -> 15L
+                    else -> null
                 }
             }
-        }
+            .minOrNull()
+            ?: settings.defaultKeepAliveSeconds.toLong()
+        return minSeconds.coerceIn(MIN_SERVICE_PULSE_SECONDS, MAX_SERVICE_PULSE_SECONDS)
     }
 
     data class SessionOpenSpec(
@@ -274,6 +325,15 @@ class TerminalSessionManager(
         cancelAuxJobsAndClean(session)
         session.telemetry = TerminalTransportTelemetry(protocol = session.host.protocol)
         session.isRestoredSnapshot = false
+        session.hasUnreadOutput = false
+        session.hasPendingBell = false
+        if (session.parser.onBell == null) {
+            session.parser.onBell = {
+                if (session.id != activeSessionId) {
+                    session.hasPendingBell = true
+                }
+            }
+        }
 
         session.readJob = scope.launch {
             val outcome = executeConnectionCycle(
@@ -492,6 +552,9 @@ class TerminalSessionManager(
                     traceLogon("first_remote_output bytes=$len")
                 }
                 session.parser.feed(bytes, len)
+                if (len > 0 && session.id != activeSessionId) {
+                    session.hasUnreadOutput = true
+                }
                 session.onOutputReceived?.invoke()
                 onSessionOutput?.invoke(session)
             }
@@ -724,18 +787,30 @@ class TerminalSessionManager(
                 maybeDispatchAntiIdle(session, transport, nowMs)
                 val hudEnabled = rttHudEnabledProvider?.invoke() ?: true
                 if (hudEnabled) {
-                    val probeResult = runCatching { transport.probeRttMs() }.getOrNull()
-                    lastProtocolProbeMs = nowMs
-                    if (probeResult == null && !session.userDisconnected) {
-                        runCatching { transport.disconnect() }
-                        break
+                    if (session.keepAliveProbeInFlight.compareAndSet(false, true)) {
+                        val probeResult = try {
+                            runCatching { transport.probeRttMs() }.getOrNull()
+                        } finally {
+                            session.keepAliveProbeInFlight.set(false)
+                        }
+                        lastProtocolProbeMs = nowMs
+                        if (probeResult == null && !session.userDisconnected) {
+                            runCatching { transport.disconnect() }
+                            break
+                        }
                     }
                 } else if (nowMs - lastProtocolProbeMs >= keepAlivePeriodMs) {
-                    val alive = runCatching { transport.sendKeepAlive() }.getOrDefault(false)
-                    lastProtocolProbeMs = nowMs
-                    if (!alive && !session.userDisconnected) {
-                        runCatching { transport.disconnect() }
-                        break
+                    if (session.keepAliveProbeInFlight.compareAndSet(false, true)) {
+                        val alive = try {
+                            runCatching { transport.sendKeepAlive() }.getOrDefault(false)
+                        } finally {
+                            session.keepAliveProbeInFlight.set(false)
+                        }
+                        lastProtocolProbeMs = nowMs
+                        if (!alive && !session.userDisconnected) {
+                            runCatching { transport.disconnect() }
+                            break
+                        }
                     }
                 }
             }
@@ -838,9 +913,10 @@ class TerminalSessionManager(
     }
 
     fun switchTo(id: String) {
-        if (sessions.any { it.id == id }) {
-            activeSessionId = id
-        }
+        val target = sessions.find { it.id == id } ?: return
+        activeSessionId = id
+        target.hasUnreadOutput = false
+        target.hasPendingBell = false
     }
 
     fun closeSession(id: String) {
@@ -851,7 +927,7 @@ class TerminalSessionManager(
             sessionToClose.autoReconnectJob?.cancel()
             sessionToClose.readJob?.cancel()
             cancelAuxJobsAndClean(sessionToClose)
-            scope.launch(Dispatchers.IO) {
+            scope.launch(ioDispatcher) {
                 sessionToClose.recorder?.close()
                 sessionToClose.transport?.disconnect()
             }
@@ -894,7 +970,7 @@ class TerminalSessionManager(
         session.autoReconnectJob?.cancel()
         session.readJob?.cancel()
         cancelAuxJobsAndClean(session)
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             try {
                 session.transport?.disconnect()
             } catch (_: Exception) {}
@@ -915,7 +991,7 @@ class TerminalSessionManager(
         sessions.clear()
         activeSessionId = null
         onSessionsChanged?.invoke(emptyList())
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             for (s in all) {
                 s.userDisconnected = true
                 s.autoReconnectJob?.cancel()
@@ -971,7 +1047,7 @@ class TerminalSessionManager(
 
         for (session in targetSessions) {
             val activeTransport = session.transport ?: continue
-            scope.launch(Dispatchers.IO) {
+            scope.launch(ioDispatcher) {
                 try {
                     if (isMultiLine) {
                         io.github.frank94chan.bastionterm.core.terminal.LogonScriptExecutor.executeScript(

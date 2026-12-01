@@ -85,6 +85,8 @@ class MoshTerminalTransport(
     @Volatile
     private var lastServerPacketAtMs = 0L
     @Volatile
+    private var lastHeartbeatSentAtMs = 0L
+    @Volatile
     private var totalPacketsSent = 0L
     @Volatile
     private var lostOrRetriedPackets = 0L
@@ -391,7 +393,7 @@ class MoshTerminalTransport(
 
     private fun sendInstructionNow(forceHeartbeat: Boolean) {
         val cipher = ocbCipher ?: return
-        val ch = channel ?: return
+        if (channel == null) return
 
         val actionsToSend: List<MoshUserAction>
         val oldNum: Long
@@ -450,12 +452,18 @@ class MoshTerminalTransport(
                 timestampReply16 = tsReply,
                 fragmentPayload = encodedFrag
             )
-            runCatching {
-                ch.write(ByteBuffer.wrap(packet))
-                totalPacketsSent++
-            }.onFailure {
-                lostOrRetriedPackets++
-                rebindRequested.set(true)
+            synchronized(socketLock) {
+                val activeCh = channel
+                if (activeCh != null) {
+                    runCatching {
+                        activeCh.write(ByteBuffer.wrap(packet))
+                        totalPacketsSent++
+                        lastHeartbeatSentAtMs = System.currentTimeMillis()
+                    }.onFailure {
+                        lostOrRetriedPackets++
+                        rebindRequested.set(true)
+                    }
+                }
             }
             offset = end
             fragIdx++
@@ -463,6 +471,15 @@ class MoshTerminalTransport(
     }
 
     override suspend fun probeRttMs(): Long? = _telemetryFlow.value.rttMs
+
+    override suspend fun sendKeepAlive(): Boolean = withContext(Dispatchers.IO) {
+        if (!connectedFlag.get()) return@withContext false
+        val now = System.currentTimeMillis()
+        if (now - lastHeartbeatSentAtMs >= HEARTBEAT_INTERVAL_MS) {
+            sendInstructionNow(forceHeartbeat = true)
+        }
+        true
+    }
 
     override fun onNetworkChanged() {
         if (!connectedFlag.get()) return

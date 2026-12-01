@@ -196,10 +196,9 @@ class TelnetTerminalTransport(
         }
     }
 
-    override suspend fun probeRttMs(): Long? = withContext(Dispatchers.IO) {
-        if (!isConnected) return@withContext null
-        val startNs = System.nanoTime()
-        val ok = runCatching {
+    private fun sendNopProbe(): Boolean {
+        if (!isConnected) return false
+        return runCatching {
             val os = outputStream ?: return@runCatching false
             synchronized(os) {
                 os.write(byteArrayOf(IAC.toByte(), NOP.toByte()))
@@ -207,10 +206,19 @@ class TelnetTerminalTransport(
             }
             true
         }.getOrDefault(false)
-        if (!ok) return@withContext null
+    }
+
+    override suspend fun probeRttMs(): Long? = withContext(Dispatchers.IO) {
+        if (!isConnected) return@withContext null
+        val startNs = System.nanoTime()
+        if (!sendNopProbe()) return@withContext null
         val rtt = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
         _telemetryFlow.value = _telemetryFlow.value.copy(rttMs = rtt)
         rtt
+    }
+
+    override suspend fun sendKeepAlive(): Boolean = withContext(Dispatchers.IO) {
+        sendNopProbe()
     }
 
     private fun sendRawControl(bytes: ByteArray) {

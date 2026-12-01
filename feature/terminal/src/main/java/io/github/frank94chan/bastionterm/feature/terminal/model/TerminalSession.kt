@@ -100,6 +100,11 @@ class TerminalSession(
     var backspaceMode by mutableStateOf(host.backspaceMode)
     var scrollOffsetLines by mutableIntStateOf(0)
     var scrollOffsetPx by mutableFloatStateOf(0f)
+    var hasUnreadOutput by mutableStateOf(false)
+    var hasPendingBell by mutableStateOf(false)
+    val hasBackgroundAlert: Boolean
+        get() = hasUnreadOutput || hasPendingBell
+    internal val keepAliveProbeInFlight = AtomicBoolean(false)
 
     var isRecording by mutableStateOf(false)
     var recorder: AsciinemaRecorder? = null

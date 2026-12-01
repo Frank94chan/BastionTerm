@@ -123,8 +123,8 @@ class SshTerminalTransport(
         if (!sshSession.isConnected) return@withContext null
         val startNs = System.nanoTime()
         val ok = sshSession.sendKeepAliveProbe(includeJumpHops = false)
-        sshSession.jumpHostSession?.sendKeepAliveProbe(includeJumpHops = true)
-        if (!ok) return@withContext null
+        val jumpOk = sshSession.jumpHostSession?.sendKeepAliveProbe(includeJumpHops = true) ?: true
+        if (!ok || !jumpOk) return@withContext null
         val rtt = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
         _telemetryFlow.value = _telemetryFlow.value.copy(rttMs = rtt)
         rtt

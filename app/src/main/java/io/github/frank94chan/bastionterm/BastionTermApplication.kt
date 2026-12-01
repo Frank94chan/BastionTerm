@@ -35,6 +35,9 @@ class BastionTermApplication : Application() {
         TerminalSessionService.keepAlivePulseHandler = {
             sessionManager.performBackgroundKeepAliveTick()
         }
+        TerminalSessionService.recommendedPulseIntervalProvider = {
+            sessionManager.recommendedKeepAlivePulseIntervalSeconds()
+        }
         TerminalSessionService.networkChangedHandler = { networkAvailable ->
             sessionManager.notifyNetworkChanged(networkAvailable)
         }
@@ -59,6 +62,9 @@ class BastionTermApplication : Application() {
 
             override fun onStart(owner: LifecycleOwner) {
                 appLockRepository.onAppForegrounded(monotonicClock.elapsedRealtimeMs())
+                if (sessionManager.getLiveSessions().isNotEmpty()) {
+                    sessionManager.performBackgroundKeepAliveTick()
+                }
             }
         })
     }

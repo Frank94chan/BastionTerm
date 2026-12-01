@@ -1,13 +1,20 @@
 package io.github.frank94chan.bastionterm.feature.terminal
 
+import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
+import io.github.frank94chan.bastionterm.core.model.AppSettings
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
+import io.github.frank94chan.bastionterm.core.model.TerminalTransportTelemetry
 import io.github.frank94chan.bastionterm.core.network.ssh.SshConnectionState
+import io.github.frank94chan.bastionterm.core.network.transport.TerminalTransport
 import io.github.frank94chan.bastionterm.feature.terminal.model.SessionRecoveryStore
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSessionManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -306,5 +313,130 @@ class TerminalSessionManagerTest {
         assertFalse(manager.closeActiveSessionIfError())
         assertEquals(2, manager.sessions.size)
         assertTrue(sDisconnected.buffer.getAllText().contains("historical shell output"))
+    }
+
+    @Test
+    fun testBackgroundKeepAliveProbesAllProtocolsConcurrentlyWithoutBlockingHealthyTabs() = testScope.runTest {
+        val manager = TerminalSessionManager(scope = this, ioDispatcher = testDispatcher)
+        val stuckGate = CompletableDeferred<Boolean>()
+
+        class FakeTransport(
+            override val protocol: ConnectionProtocol,
+            private val onKeepAlive: suspend () -> Boolean = { true }
+        ) : TerminalTransport {
+            override val isConnected: Boolean = true
+            override val supportsSftp: Boolean = false
+            override val supportsPortForwarding: Boolean = false
+            override val telemetryFlow: StateFlow<TerminalTransportTelemetry> =
+                MutableStateFlow(TerminalTransportTelemetry(protocol = protocol))
+            var keepAliveCalls = 0
+            var disconnectCalls = 0
+
+            override suspend fun connect(
+                termType: String,
+                columns: Int,
+                rows: Int,
+                onOutputBytes: (ByteArray, Int) -> Unit,
+                onProgress: ((String) -> Unit)?
+            ) {}
+
+            override fun write(data: ByteArray) {}
+            override fun resizePty(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {}
+            override suspend fun sendKeepAlive(): Boolean {
+                keepAliveCalls++
+                return onKeepAlive()
+            }
+
+            override fun disconnect() {
+                disconnectCalls++
+            }
+        }
+
+        val stuckSshHost = host1.copy(id = "stuck-ssh", protocol = ConnectionProtocol.SSH2, keepAliveIntervalSeconds = 10)
+        val bgSshHost = host2.copy(id = "bg-ssh", protocol = ConnectionProtocol.SSH2, keepAliveIntervalSeconds = 10)
+        val bgTelnetHost = host1.copy(id = "bg-telnet", protocol = ConnectionProtocol.TELNET, keepAliveIntervalSeconds = 10)
+        val bgMoshHost = host1.copy(id = "bg-mosh", protocol = ConnectionProtocol.MOSH)
+
+        val sStuck = manager.openSession(stuckSshHost, identity)
+        val sBgSsh = manager.openSession(bgSshHost, identity)
+        val sBgTelnet = manager.openSession(bgTelnetHost, identity)
+        val sBgMosh = manager.openSession(bgMoshHost, identity)
+        // Cancel simulated connection jobs so test controls transports directly
+        listOf(sStuck, sBgSsh, sBgTelnet, sBgMosh).forEach { it.readJob?.cancel() }
+
+        val tStuck = FakeTransport(ConnectionProtocol.SSH2) { stuckGate.await() }
+        val tBgSsh = FakeTransport(ConnectionProtocol.SSH2) { true }
+        val tBgTelnet = FakeTransport(ConnectionProtocol.TELNET) { true }
+        val tBgMosh = FakeTransport(ConnectionProtocol.MOSH) { true }
+
+        sStuck.transport = tStuck
+        sStuck.connectionState = SshConnectionState.Connected(stuckSshHost)
+        sBgSsh.transport = tBgSsh
+        sBgSsh.connectionState = SshConnectionState.Connected(bgSshHost)
+        sBgTelnet.transport = tBgTelnet
+        sBgTelnet.connectionState = SshConnectionState.Connected(bgTelnetHost)
+        sBgMosh.transport = tBgMosh
+        sBgMosh.connectionState = SshConnectionState.Connected(bgMoshHost)
+
+        // Focus another tab so sStuck/sBgSsh/sBgTelnet are non-foreground tabs
+        manager.switchTo(sBgMosh.id)
+
+        manager.performBackgroundKeepAliveTick()
+        testDispatcher.scheduler.runCurrent()
+
+        // Healthy non-foreground SSH/Telnet/Mosh tabs are all probed even while sStuck is still awaiting
+        assertEquals(1, tStuck.keepAliveCalls)
+        assertEquals(1, tBgSsh.keepAliveCalls)
+        assertEquals(1, tBgTelnet.keepAliveCalls)
+        assertEquals(1, tBgMosh.keepAliveCalls)
+
+        // Second tick skips stuck in-flight probe instead of piling up, while probing healthy tabs again
+        manager.performBackgroundKeepAliveTick()
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(1, tStuck.keepAliveCalls)
+        assertEquals(2, tBgSsh.keepAliveCalls)
+        assertEquals(2, tBgTelnet.keepAliveCalls)
+        assertEquals(2, tBgMosh.keepAliveCalls)
+
+        stuckGate.complete(true)
+        testDispatcher.scheduler.advanceUntilIdle()
+    }
+
+    @Test
+    fun testRecommendedKeepAlivePulseIntervalAndSwitchToAlertClearing() = testScope.runTest {
+        val manager = TerminalSessionManager(
+            scope = this,
+            appSettingsProvider = { AppSettings(defaultKeepAliveSeconds = 20) },
+            ioDispatcher = testDispatcher
+        )
+        val slowHost = host1.copy(id = "slow", keepAliveIntervalSeconds = 30)
+        val fastHost = host2.copy(id = "fast", keepAliveIntervalSeconds = 8)
+        val antiIdleHost = host1.copy(
+            id = "anti",
+            keepAliveIntervalSeconds = 40,
+            antiIdleMode = AntiIdleMode.PTY_NUL,
+            antiIdleIntervalSeconds = 15
+        )
+
+        val s1 = manager.openSession(slowHost, identity)
+        val s2 = manager.openSession(fastHost, identity)
+        val s3 = manager.openSession(antiIdleHost, identity)
+        listOf(s1, s2, s3).forEach {
+            it.readJob?.cancel()
+            it.connectionState = SshConnectionState.Connected(it.host)
+        }
+
+        assertEquals(8L, manager.recommendedKeepAlivePulseIntervalSeconds())
+
+        manager.closeSession(s2.id)
+        assertEquals(15L, manager.recommendedKeepAlivePulseIntervalSeconds())
+
+        s1.hasUnreadOutput = true
+        s1.hasPendingBell = true
+        assertTrue(s1.hasBackgroundAlert)
+        manager.switchTo(s1.id)
+        assertFalse(s1.hasUnreadOutput)
+        assertFalse(s1.hasPendingBell)
+        assertFalse(s1.hasBackgroundAlert)
     }
 }

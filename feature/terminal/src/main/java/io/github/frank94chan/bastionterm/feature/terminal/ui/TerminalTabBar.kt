@@ -173,6 +173,18 @@ private fun SessionTabItem(
                     .background(statusColor)
             )
 
+            if (!isActive && session.hasBackgroundAlert) {
+                Spacer(modifier = Modifier.width(3.dp))
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (session.hasPendingBell) sshColors.warning else colorScheme.primary
+                        )
+                )
+            }
+
             Spacer(modifier = Modifier.width(5.dp))
 
             Text(

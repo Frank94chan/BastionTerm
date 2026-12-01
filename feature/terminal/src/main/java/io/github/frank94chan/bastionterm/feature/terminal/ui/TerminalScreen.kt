@@ -286,24 +286,45 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(activeSession.id, activeSession.transport, effectiveHighlightRules, appSettings, effectiveColorScheme) {
-        activeSession.parser.onBell = {
-            if (appSettings.audibleBellEnabled) {
-                runCatching {
-                    bellToneGenerator?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 80)
-                }
-            }
-            if (appSettings.hapticFeedbackEnabled) {
-                terminalViewRef?.post {
-                    terminalViewRef?.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+    DisposableEffect(activeSession.id) {
+        val boundSession = activeSession
+        boundSession.hasUnreadOutput = false
+        boundSession.hasPendingBell = false
+        onDispose {
+            boundSession.onOutputReceived = null
+            boundSession.parser.onBell = {
+                if (sessionManager.activeSessionId != boundSession.id) {
+                    boundSession.hasPendingBell = true
                 }
             }
         }
-        activeSession.onOutputReceived = {
-            terminalViewRef?.let { tv ->
-                tv.requestTerminalRedraw()
-                if (isSearchActive && searchQuery.isNotEmpty()) {
-                    tv.post { searchDebounceTrigger = System.currentTimeMillis() }
+    }
+
+    LaunchedEffect(activeSession.id, activeSession.transport, effectiveHighlightRules, appSettings, effectiveColorScheme) {
+        val boundSession = activeSession
+        boundSession.parser.onBell = {
+            if (currentActiveSession.id == boundSession.id) {
+                if (appSettings.audibleBellEnabled) {
+                    runCatching {
+                        bellToneGenerator?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 80)
+                    }
+                }
+                if (appSettings.hapticFeedbackEnabled) {
+                    terminalViewRef?.post {
+                        terminalViewRef?.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                }
+            } else {
+                boundSession.hasPendingBell = true
+            }
+        }
+        boundSession.onOutputReceived = {
+            if (currentActiveSession.id == boundSession.id) {
+                terminalViewRef?.let { tv ->
+                    tv.requestTerminalRedraw()
+                    if (isSearchActive && searchQuery.isNotEmpty()) {
+                        tv.post { searchDebounceTrigger = System.currentTimeMillis() }
+                    }
                 }
             }
         }
@@ -515,7 +536,8 @@ fun TerminalScreen(
                 },
                 keysRow1 = appSettings.extraKeysRow1,
                 keysRow2 = appSettings.extraKeysRow2,
-                onOpenCustomization = { viewModel.updateDialogs { it.copy(showExtraKeysCustomizationSheet = true) } }
+                onOpenCustomization = { viewModel.updateDialogs { it.copy(showExtraKeysCustomizationSheet = true) } },
+                hapticFeedbackEnabled = appSettings.hapticFeedbackEnabled
             )
         }
     ) { paddingValues ->
@@ -560,10 +582,13 @@ fun TerminalScreen(
                         onTerminalLongPress = { _, _ ->
                         }
 
-                        activeSession.onOutputReceived = {
-                            requestTerminalRedraw()
-                            if (isSearchActive && searchQuery.isNotEmpty()) {
-                                post { searchDebounceTrigger = System.currentTimeMillis() }
+                        val initialBoundSession = activeSession
+                        initialBoundSession.onOutputReceived = {
+                            if (currentActiveSession.id == initialBoundSession.id) {
+                                requestTerminalRedraw()
+                                if (isSearchActive && searchQuery.isNotEmpty()) {
+                                    post { searchDebounceTrigger = System.currentTimeMillis() }
+                                }
                             }
                         }
 
@@ -623,10 +648,13 @@ fun TerminalScreen(
                             selectionStartPt = startPt
                             isSelectionActive = isActive
                         }
-                        activeSession.onOutputReceived = {
-                            view.requestTerminalRedraw()
-                            if (isSearchActive && searchQuery.isNotEmpty()) {
-                                view.post { searchDebounceTrigger = System.currentTimeMillis() }
+                        val boundSession = activeSession
+                        boundSession.onOutputReceived = {
+                            if (currentActiveSession.id == boundSession.id) {
+                                view.requestTerminalRedraw()
+                                if (isSearchActive && searchQuery.isNotEmpty()) {
+                                    view.post { searchDebounceTrigger = System.currentTimeMillis() }
+                                }
                             }
                         }
                     }

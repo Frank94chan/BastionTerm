@@ -1,5 +1,6 @@
 package io.github.frank94chan.bastionterm.feature.terminal.ui
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -64,8 +66,19 @@ fun ExtraKeysBar(
     isKeyboardVisible: Boolean = false,
     forceAsciiInput: Boolean = true,
     onToggleForceAscii: (() -> Unit)? = null,
-    applicationCursorKeys: Boolean = false
+    applicationCursorKeys: Boolean = false,
+    hapticFeedbackEnabled: Boolean = true
 ) {
+    val hostView = LocalView.current
+    val withHaptic: (() -> Unit) -> () -> Unit = { action ->
+        {
+            if (hapticFeedbackEnabled) {
+                hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            action()
+        }
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -114,7 +127,8 @@ fun ExtraKeysBar(
                                 onToggleKeyboard = onToggleKeyboard,
                                 onOpenBufferEditor = onOpenBufferEditor,
                                 onOpenSnippets = onOpenSnippets,
-                                onOpenBatchCommand = onOpenBatchCommand
+                                onOpenBatchCommand = onOpenBatchCommand,
+                                withHaptic = withHaptic
                             )
                         }
 
@@ -124,13 +138,13 @@ fun ExtraKeysBar(
                                 isActive = forceAsciiInput,
                                 width = keyWidth,
                                 height = keyHeight,
-                                onToggle = onToggleForceAscii
+                                onToggle = withHaptic(onToggleForceAscii)
                             )
                         }
 
                         if (onOpenCustomization != null) {
                             FunctionKeyButton(
-                                onClick = onOpenCustomization,
+                                onClick = withHaptic(onOpenCustomization),
                                 width = keyWidth,
                                 height = keyHeight,
                                 borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -168,7 +182,8 @@ fun ExtraKeysBar(
                                     onToggleKeyboard = onToggleKeyboard,
                                     onOpenBufferEditor = onOpenBufferEditor,
                                     onOpenSnippets = onOpenSnippets,
-                                    onOpenBatchCommand = onOpenBatchCommand
+                                    onOpenBatchCommand = onOpenBatchCommand,
+                                    withHaptic = withHaptic
                                 )
                             }
                         }
@@ -194,12 +209,13 @@ private fun RenderExtraKey(
     onToggleKeyboard: () -> Unit,
     onOpenBufferEditor: (() -> Unit)?,
     onOpenSnippets: (() -> Unit)?,
-    onOpenBatchCommand: (() -> Unit)?
+    onOpenBatchCommand: (() -> Unit)?,
+    withHaptic: (() -> Unit) -> () -> Unit
 ) {
     when (keyId) {
         "KEYBOARD" -> {
             FunctionKeyButton(
-                onClick = onToggleKeyboard,
+                onClick = withHaptic(onToggleKeyboard),
                 width = width,
                 height = height,
                 borderColor = if (isKeyboardVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
@@ -216,7 +232,7 @@ private fun RenderExtraKey(
         "BUFFER_EDITOR" -> {
             if (onOpenBufferEditor != null) {
                 FunctionKeyButton(
-                    onClick = onOpenBufferEditor,
+                    onClick = withHaptic(onOpenBufferEditor),
                     width = width,
                     height = height,
                     borderColor = LocalSshColors.current.warning.copy(alpha = 0.6f),
@@ -229,7 +245,7 @@ private fun RenderExtraKey(
         "SNIPPETS" -> {
             if (onOpenSnippets != null) {
                 FunctionKeyButton(
-                    onClick = onOpenSnippets,
+                    onClick = withHaptic(onOpenSnippets),
                     width = width,
                     height = height,
                     borderColor = LocalSshColors.current.success.copy(alpha = 0.6f),
@@ -242,7 +258,7 @@ private fun RenderExtraKey(
         "BATCH_COMMAND" -> {
             if (onOpenBatchCommand != null) {
                 FunctionKeyButton(
-                    onClick = onOpenBatchCommand,
+                    onClick = withHaptic(onOpenBatchCommand),
                     width = width,
                     height = height,
                     borderColor = LocalSshColors.current.accent.copy(alpha = 0.6f),
@@ -253,38 +269,38 @@ private fun RenderExtraKey(
             }
         }
 
-        "UP" -> KeyButton(label = "▲", width = width, height = height) {
+        "UP" -> KeyButton(label = "▲", width = width, height = height, onClick = withHaptic {
             onSendKey(if (applicationCursorKeys) "\u001BOA" else KeyMapper.KEY_UP)
-        }
-        "DOWN" -> KeyButton(label = "▼", width = width, height = height) {
+        })
+        "DOWN" -> KeyButton(label = "▼", width = width, height = height, onClick = withHaptic {
             onSendKey(if (applicationCursorKeys) "\u001BOB" else KeyMapper.KEY_DOWN)
-        }
-        "LEFT" -> KeyButton(label = "◀", width = width, height = height) {
+        })
+        "LEFT" -> KeyButton(label = "◀", width = width, height = height, onClick = withHaptic {
             onSendKey(if (applicationCursorKeys) "\u001BOD" else KeyMapper.KEY_LEFT)
-        }
-        "RIGHT" -> KeyButton(label = "▶", width = width, height = height) {
+        })
+        "RIGHT" -> KeyButton(label = "▶", width = width, height = height, onClick = withHaptic {
             onSendKey(if (applicationCursorKeys) "\u001BOC" else KeyMapper.KEY_RIGHT)
-        }
+        })
 
-        "CTRL" -> ToggleKeyButton(label = "CTRL", isActive = ctrlActive, width = width, height = height, onToggle = onToggleCtrl)
-        "ALT" -> ToggleKeyButton(label = "ALT", isActive = altActive, width = width, height = height, onToggle = onToggleAlt)
+        "CTRL" -> ToggleKeyButton(label = "CTRL", isActive = ctrlActive, width = width, height = height, onToggle = withHaptic(onToggleCtrl))
+        "ALT" -> ToggleKeyButton(label = "ALT", isActive = altActive, width = width, height = height, onToggle = withHaptic(onToggleAlt))
 
-        "ESC" -> KeyButton(label = "ESC", width = width, height = height) { onSendKey(KeyMapper.KEY_ESC) }
-        "TAB" -> KeyButton(label = "TAB", width = width, height = height) { onSendKey(KeyMapper.KEY_TAB) }
-        "BKSP" -> KeyButton(label = "BKSP", width = width, height = height) { onSendKey(KeyMapper.KEY_BACKSPACE) }
-        "CTRL_H" -> KeyButton(label = "^H", width = width, height = height) { onSendKey("\u0008") }
-        "CTRL_C" -> KeyButton(label = "^C", width = width, height = height) { onSendKey("\u0003") }
-        "CTRL_D" -> KeyButton(label = "^D", width = width, height = height) { onSendKey("\u0004") }
-        "CTRL_Z" -> KeyButton(label = "^Z", width = width, height = height) { onSendKey("\u001A") }
-        "CTRL_L" -> KeyButton(label = "^L", width = width, height = height) { onSendKey("\u000C") }
-        "HOME" -> KeyButton(label = "HOME", width = width, height = height) { onSendKey(KeyMapper.KEY_HOME) }
-        "END" -> KeyButton(label = "END", width = width, height = height) { onSendKey(KeyMapper.KEY_END) }
-        "PGUP" -> KeyButton(label = "PGUP", width = width, height = height) { onSendKey(KeyMapper.KEY_PAGE_UP) }
-        "PGDN" -> KeyButton(label = "PGDN", width = width, height = height) { onSendKey(KeyMapper.KEY_PAGE_DOWN) }
+        "ESC" -> KeyButton(label = "ESC", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_ESC) })
+        "TAB" -> KeyButton(label = "TAB", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_TAB) })
+        "BKSP" -> KeyButton(label = "BKSP", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_BACKSPACE) })
+        "CTRL_H" -> KeyButton(label = "^H", width = width, height = height, onClick = withHaptic { onSendKey("\u0008") })
+        "CTRL_C" -> KeyButton(label = "^C", width = width, height = height, onClick = withHaptic { onSendKey("\u0003") })
+        "CTRL_D" -> KeyButton(label = "^D", width = width, height = height, onClick = withHaptic { onSendKey("\u0004") })
+        "CTRL_Z" -> KeyButton(label = "^Z", width = width, height = height, onClick = withHaptic { onSendKey("\u001A") })
+        "CTRL_L" -> KeyButton(label = "^L", width = width, height = height, onClick = withHaptic { onSendKey("\u000C") })
+        "HOME" -> KeyButton(label = "HOME", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_HOME) })
+        "END" -> KeyButton(label = "END", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_END) })
+        "PGUP" -> KeyButton(label = "PGUP", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_PAGE_UP) })
+        "PGDN" -> KeyButton(label = "PGDN", width = width, height = height, onClick = withHaptic { onSendKey(KeyMapper.KEY_PAGE_DOWN) })
 
         else -> {
             val label = ExtraKeyDefaults.getDef(keyId).label
-            KeyButton(label = label, width = width, height = height) {
+            KeyButton(label = label, width = width, height = height, onClick = withHaptic {
                 var toSend = keyId
                 if (ctrlActive && toSend.isNotEmpty()) {
                     toSend = KeyMapper.ctrl(toSend[0])
@@ -294,7 +310,7 @@ private fun RenderExtraKey(
                     onToggleAlt()
                 }
                 onSendKey(toSend)
-            }
+            })
         }
     }
 }

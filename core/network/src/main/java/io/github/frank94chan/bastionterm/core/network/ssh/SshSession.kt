@@ -560,7 +560,6 @@ class SshSession(
         if (data.isEmpty() || !isConnected || writeExecutor.isShutdown || outputStream == null) {
             return false
         }
-        lastOutboundActivityMs.set(monotonicClockMs())
         writeExecutor.execute {
             try {
                 val os = outputStream ?: return@execute
@@ -582,7 +581,12 @@ class SshSession(
         if (!currentSession.isConnected) return false
         return synchronized(keepAliveProbeLock) {
             if (includeJumpHops) {
-                runCatching { jumpHostSession?.sendKeepAliveProbe(includeJumpHops = true) }
+                val jumpAlive = runCatching {
+                    jumpHostSession?.sendKeepAliveProbe(includeJumpHops = true) ?: true
+                }.getOrDefault(false)
+                if (!jumpAlive) {
+                    return@synchronized false
+                }
             }
             try {
                 currentSession.sendKeepAliveMsg()
