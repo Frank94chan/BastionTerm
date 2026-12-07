@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.model.ImportConflictStrategy
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
@@ -74,7 +75,10 @@ fun ImportVaultPasswordDialog(
         onDismissRequest = { if (!isImporting) onDismiss() },
         modifier = Modifier.imePadding(),
         icon = { Icon(Icons.Default.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("解密备份文件", fontWeight = FontWeight.Bold) },
+        title = {
+            ApplySecureDialogWindowPolicy(forceSecure = true)
+            Text("解密备份文件", fontWeight = FontWeight.Bold)
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -182,7 +186,10 @@ fun ImportVaultPreviewDialog(
                 tint = if (preview.hasConflicts) sshColors.warning else MaterialTheme.colorScheme.primary
             )
         },
-        title = { Text("导入内容与冲突预览", fontWeight = FontWeight.Bold) },
+        title = {
+            ApplySecureDialogWindowPolicy()
+            Text("导入内容与冲突预览", fontWeight = FontWeight.Bold)
+        },
         text = {
             Column(
                 modifier = Modifier

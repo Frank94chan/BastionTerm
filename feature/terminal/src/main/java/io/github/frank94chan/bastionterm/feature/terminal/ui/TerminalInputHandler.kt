@@ -19,6 +19,28 @@ internal class TerminalInputHandler(
     private val onBeforeSend: () -> Unit = {}
 ) {
 
+    companion object {
+        /**
+         * 清洗剪贴板粘贴文本：移除 ESC (\u001B)、C1 控制字符 (\u0080..\u009F，含 \u009B CSI)
+         * 以及除 \t / \n / \r 以外的 C0 控制字符，彻底阻断 Bracketed Paste (\u001B[201~) 逃逸与控制序列注入。
+         */
+        fun sanitizeClipboardPasteText(raw: String): String {
+            if (raw.isEmpty()) return raw
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                val code = ch.code
+                val isAllowedControl = ch == '\t' || ch == '\n' || ch == '\r'
+                val isDangerousControl = (code < 0x20 && !isAllowedControl) ||
+                    code == 0x7F ||
+                    code in 0x80..0x9F
+                if (!isDangerousControl) {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+    }
+
     sealed interface ActionResult {
         data object Handled : ActionResult
         data object DelegateToEditable : ActionResult

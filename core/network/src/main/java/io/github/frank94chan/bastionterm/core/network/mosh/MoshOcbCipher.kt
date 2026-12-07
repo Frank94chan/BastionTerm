@@ -180,3 +180,44 @@ class MoshOcbCipher(rawKeyBytes: ByteArray) {
         Arrays.fill(keyBytes, 0.toByte())
     }
 }
+
+/**
+ * 64-bit 滑动防重放窗口 (RFC 4303 风格)：
+ * - 严格拒绝 seq <= 0、重复帧及超出 64 包窗口的过期 UDP 重放报文；
+ * - 在窗口内允许正常的弱网 UDP 乱序到达，但每个序列号最多仅接收一次。
+ */
+class MoshReplayWindow {
+    private var maxSeqSeen: Long = 0L
+    private var windowBitmap: Long = 0L
+
+    @Synchronized
+    fun acceptAndMark(sequence: Long): Boolean {
+        if (sequence <= 0L) return false
+        if (maxSeqSeen == 0L) {
+            maxSeqSeen = sequence
+            windowBitmap = 1L
+            return true
+        }
+        if (sequence > maxSeqSeen) {
+            val shift = sequence - maxSeqSeen
+            windowBitmap = if (shift >= 64L) 0L else (windowBitmap shl shift.toInt())
+            windowBitmap = windowBitmap or 1L
+            maxSeqSeen = sequence
+            return true
+        }
+        val diff = maxSeqSeen - sequence
+        if (diff >= 64L) return false
+        val bit = 1L shl diff.toInt()
+        if ((windowBitmap and bit) != 0L) {
+            return false
+        }
+        windowBitmap = windowBitmap or bit
+        return true
+    }
+
+    @Synchronized
+    fun reset() {
+        maxSeqSeen = 0L
+        windowBitmap = 0L
+    }
+}

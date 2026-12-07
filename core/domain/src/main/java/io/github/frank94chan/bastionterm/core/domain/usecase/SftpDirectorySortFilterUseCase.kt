@@ -20,11 +20,27 @@ class SftpDirectorySortFilterUseCase @Inject constructor() {
         return if (stack.isEmpty()) "/" else "/" + stack.joinToString("/")
     }
 
+    fun sanitizeRemoteChildName(childName: String): String {
+        val stripped = childName.trim().trim('/')
+        require(stripped.isNotEmpty()) { "文件或目录名称不能为空" }
+        require(!stripped.contains('/') && !stripped.contains('\\')) {
+            "非法文件或目录名称，不允许包含路径分隔符: $childName"
+        }
+        require(stripped != "." && stripped != ".." && !stripped.contains("..")) {
+            "非法文件或目录名称，禁止路径穿越片段: $childName"
+        }
+        require(stripped.none { it == '\u0000' || it.code < 0x20 }) {
+            "文件或目录名称包含非法控制字符"
+        }
+        return stripped
+    }
+
     fun joinRemotePath(directoryPath: String, childName: String): String {
         val cleanChild = childName.trim().trim('/')
         val base = normalizeRemotePath(directoryPath)
         if (cleanChild.isEmpty()) return base
-        return if (base == "/") "/$cleanChild" else "$base/$cleanChild"
+        val safeChild = sanitizeRemoteChildName(cleanChild)
+        return if (base == "/") "/$safeChild" else "$base/$safeChild"
     }
 
     fun parentRemotePath(path: String): String {

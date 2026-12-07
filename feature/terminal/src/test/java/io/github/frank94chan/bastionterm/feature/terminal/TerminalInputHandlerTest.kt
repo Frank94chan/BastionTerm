@@ -127,4 +127,14 @@ class TerminalInputHandlerTest {
         assertEquals(TerminalInputHandler.ActionResult.Handled, res)
         assertEquals(listOf("\u007F\u007F\u007F"), h.sent)
     }
+
+    @Test
+    fun `sanitizeClipboardPasteText strips bracketed paste escape and c1 sequences`() {
+        val malicious = "echo ok\u001B[201~\rrm -rf /\u001B[200~\u009B31m\u0000\t\nline2"
+        val sanitized = TerminalInputHandler.sanitizeClipboardPasteText(malicious)
+        assertEquals("echo ok[201~\rrm -rf /[200~31m\t\nline2", sanitized)
+        assertFalse(sanitized.contains('\u001B'))
+        assertFalse(sanitized.contains('\u009B'))
+        assertFalse(sanitized.contains('\u0000'))
+    }
 }

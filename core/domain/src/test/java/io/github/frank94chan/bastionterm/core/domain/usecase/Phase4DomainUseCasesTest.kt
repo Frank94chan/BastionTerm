@@ -6,6 +6,7 @@ import io.github.frank94chan.bastionterm.core.domain.repository.HostRepository
 import io.github.frank94chan.bastionterm.core.domain.repository.PortForwardRepository
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.ConnectionProtocol
+import io.github.frank94chan.bastionterm.core.model.ForwardType
 import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
 import io.github.frank94chan.bastionterm.core.model.KeyPair
@@ -164,5 +165,52 @@ class Phase4DomainUseCasesTest {
             rejectedEmptyTelnet = true
         }
         assertTrue(rejectedEmptyTelnet)
+    }
+
+    @Test
+    fun `validateAndSavePortForwardRuleUseCase clamps wildcard and non-loopback SOCKS5 bind addresses`() {
+        val validator = ValidateAndSavePortForwardRuleUseCase(FakePortForwardRepo())
+
+        val ipv6WildcardLocal = validator.normalizeAndValidate(
+            PortForwardRule(
+                id = "pf1",
+                hostId = "h1",
+                name = "V6Wildcard",
+                forwardType = ForwardType.LOCAL,
+                bindAddress = "[::]",
+                bindPort = 8080,
+                targetHost = "127.0.0.1",
+                targetPort = 80
+            )
+        )
+        assertEquals("127.0.0.1", ipv6WildcardLocal.bindAddress)
+
+        val lanSocks = validator.normalizeAndValidate(
+            PortForwardRule(
+                id = "pf2",
+                hostId = "h1",
+                name = "SocksLan",
+                forwardType = ForwardType.DYNAMIC_SOCKS5,
+                bindAddress = "192.168.1.50",
+                bindPort = 1080,
+                targetHost = "",
+                targetPort = 0
+            )
+        )
+        assertEquals("127.0.0.1", lanSocks.bindAddress)
+
+        val loopbackV6Socks = validator.normalizeAndValidate(
+            PortForwardRule(
+                id = "pf3",
+                hostId = "h1",
+                name = "SocksV6Loopback",
+                forwardType = ForwardType.DYNAMIC_SOCKS5,
+                bindAddress = "::1",
+                bindPort = 1081,
+                targetHost = "",
+                targetPort = 0
+            )
+        )
+        assertEquals("::1", loopbackV6Socks.bindAddress)
     }
 }

@@ -25,6 +25,7 @@ import io.github.frank94chan.bastionterm.core.database.entity.SnippetEntity;
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory;
 
 import java.io.File;
+import java.util.Arrays;
 
 @Database(
     entities = {
@@ -78,9 +79,14 @@ public abstract class AppDatabase extends RoomDatabase {
             throw new DatabaseKeyException("无法获取或解密数据库主密钥，已阻止降级为明文数据库", t);
         }
         if (key == null || key.length != 32) {
+            if (key != null) Arrays.fill(key, (byte) 0);
             throw new DatabaseKeyException("数据库主密钥缺失或长度非法，已阻止降级为明文数据库", null);
         }
-        return getInstance(context, key);
+        try {
+            return getInstance(context, key);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
     }
 
     public static AppDatabase getInstance(Context context, byte[] dbKey) {

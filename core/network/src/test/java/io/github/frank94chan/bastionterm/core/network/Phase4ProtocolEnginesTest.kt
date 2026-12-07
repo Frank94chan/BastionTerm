@@ -11,6 +11,7 @@ import io.github.frank94chan.bastionterm.core.network.mosh.MoshHostAction
 import io.github.frank94chan.bastionterm.core.network.mosh.MoshOcbCipher
 import io.github.frank94chan.bastionterm.core.network.mosh.MoshPredictionEngine
 import io.github.frank94chan.bastionterm.core.network.mosh.MoshProtoCodec
+import io.github.frank94chan.bastionterm.core.network.mosh.MoshReplayWindow
 import io.github.frank94chan.bastionterm.core.network.mosh.MoshTransportInstruction
 import io.github.frank94chan.bastionterm.core.network.mosh.MoshUserAction
 import io.github.frank94chan.bastionterm.core.network.serial.CloseableSerialPort
@@ -82,6 +83,18 @@ class Phase4ProtocolEnginesTest {
         assertThrows(IllegalStateException::class.java) {
             cipher.decrypt(packet)
         }
+
+        // Anti-replay window rejects duplicates, zero/negative, and stale frames (>64 behind)
+        val replay = MoshReplayWindow()
+        assertFalse(replay.acceptAndMark(0L))
+        assertTrue(replay.acceptAndMark(10L))
+        assertFalse(replay.acceptAndMark(10L))
+        assertTrue(replay.acceptAndMark(9L)) // out-of-order within window
+        assertFalse(replay.acceptAndMark(9L)) // duplicate rejected
+        assertTrue(replay.acceptAndMark(100L))
+        assertFalse(replay.acceptAndMark(36L)) // >= 64 behind (100 - 36 = 64)
+        assertTrue(replay.acceptAndMark(37L)) // 63 behind still inside window once
+        assertFalse(replay.acceptAndMark(37L))
     }
 
     @Test

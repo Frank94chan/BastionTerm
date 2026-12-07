@@ -45,12 +45,24 @@ class AndroidSftpStreamGateway @Inject constructor(
                 }
             }
         }
-        val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "upload_${System.currentTimeMillis()}"
+        val fallbackName = "upload_${System.currentTimeMillis()}"
+        val rawName = name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: fallbackName
+        val safeName = sanitizePickedFileName(rawName) ?: fallbackName
         return LocalPickedFileMeta(
-            displayName = name?.takeIf { it.isNotBlank() } ?: fallbackName,
+            displayName = safeName,
             sizeBytes = size
         )
+    }
+
+    private fun sanitizePickedFileName(rawName: String): String? {
+        val base = rawName.replace('\\', '/').substringAfterLast('/').trim()
+        if (base.isEmpty() || base == "." || base == ".." || base.contains("..")) {
+            return null
+        }
+        val cleaned = base.filter { it != '\u0000' && it.code >= 0x20 }
+        return cleaned.takeIf { it.isNotEmpty() && it != "." && it != ".." }
     }
 
     override fun openInputStream(uriString: String): InputStream? {

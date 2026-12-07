@@ -258,6 +258,8 @@ class SshSession(
         var sess: Session? = null
         var channel: ChannelShell? = null
         var allocatedLocalForwardPort = 0
+        var privateKeyBytes: ByteArray? = null
+        var passphraseBytes: ByteArray? = null
 
         try {
             // 1. 递归建立跳板机链隧道 (ProxyJump)
@@ -365,9 +367,9 @@ class SshSession(
             val password = identity.plainPassword ?: ""
             if (identity.authType == AuthType.KEY && keyPair != null) {
                 onProgress?.invoke("[2/4] 正在加载 OpenSSH 私钥凭据...")
-                val privateKeyBytes = keyPair.privateKeyOpenSsh.toByteArray(Charsets.UTF_8)
-                val passphraseBytes = keyPair.passphrase?.toByteArray(Charsets.UTF_8)
-                jsch.addIdentity("key-${keyPair.id}", privateKeyBytes, null, passphraseBytes)
+                val privBytes = keyPair.privateKeyOpenSsh.toByteArray(Charsets.UTF_8).also { privateKeyBytes = it }
+                val passBytes = keyPair.passphrase?.toByteArray(Charsets.UTF_8)?.also { passphraseBytes = it }
+                jsch.addIdentity("key-${keyPair.id}", privBytes, null, passBytes)
             }
 
             onProgress?.invoke("[2/4] 正在发起 TCP 握手并协商密钥算法...")
@@ -505,6 +507,9 @@ class SshSession(
             localForwardPort = 0
             disconnect()
             throw e
+        } finally {
+            privateKeyBytes?.let { java.util.Arrays.fill(it, 0.toByte()) }
+            passphraseBytes?.let { java.util.Arrays.fill(it, 0.toByte()) }
         }
     }
 

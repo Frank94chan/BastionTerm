@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import io.github.frank94chan.bastionterm.core.common.di.IoDispatcher
 import io.github.frank94chan.bastionterm.core.common.di.KnownHostsFile
+import io.github.frank94chan.bastionterm.core.common.di.MonotonicClock
 import io.github.frank94chan.bastionterm.core.designsystem.font.TerminalFontRepository
 import io.github.frank94chan.bastionterm.core.domain.model.DecryptedVaultPackage
 import io.github.frank94chan.bastionterm.core.domain.model.IncomingImportPayload
@@ -293,8 +294,14 @@ class AndroidVaultSyncRepository @Inject constructor(
 class AndroidAppLockRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsRepository: SettingsRepository,
-    private val evaluateAppLockNeedUseCase: EvaluateAppLockNeedUseCase
+    private val evaluateAppLockNeedUseCase: EvaluateAppLockNeedUseCase,
+    private val monotonicClock: MonotonicClock
 ) : AppLockRepository {
+
+    companion object {
+        internal const val SAF_SUPPRESS_MAX_WINDOW_MS = 30_000L
+        internal const val SAF_POST_PICK_GRACE_MS = 2_000L
+    }
 
     private val _isLocked = MutableStateFlow(settingsRepository.getSettings().biometricLockEnabled)
     override val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
@@ -303,7 +310,7 @@ class AndroidAppLockRepository @Inject constructor(
     private var lastBackgroundElapsedMs: Long = 0L
 
     @Volatile
-    private var suppressNextBackgroundLock: Boolean = false
+    private var suppressUntilElapsedMs: Long = 0L
 
     override fun isBiometricOrDeviceCredentialAvailable(): Boolean {
         return try {
@@ -320,31 +327,41 @@ class AndroidAppLockRepository @Inject constructor(
         if (!enabled) {
             _isLocked.value = false
             lastBackgroundElapsedMs = 0L
+            suppressUntilElapsedMs = 0L
         }
     }
 
     override fun onAppBackgrounded(nowElapsedRealtimeMs: Long) {
-        if (suppressNextBackgroundLock) {
-            lastBackgroundElapsedMs = 0L
-            return
-        }
         if (settingsRepository.getSettings().biometricLockEnabled) {
             lastBackgroundElapsedMs = nowElapsedRealtimeMs
         }
     }
 
     override fun onAppForegrounded(nowElapsedRealtimeMs: Long) {
-        if (suppressNextBackgroundLock) {
-            suppressNextBackgroundLock = false
-            lastBackgroundElapsedMs = 0L
-            return
-        }
+        val suppressDeadline = suppressUntilElapsedMs
+        suppressUntilElapsedMs = 0L
+
         val settings = settingsRepository.getSettings()
         if (!settings.biometricLockEnabled) {
             _isLocked.value = false
             return
         }
         if (_isLocked.value) return
+
+        // Only allow SAF / chooser roundtrip exemption within a bounded short time window.
+        val backgroundDurationMs = if (lastBackgroundElapsedMs > 0L) {
+            (nowElapsedRealtimeMs - lastBackgroundElapsedMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        if (suppressDeadline > 0L &&
+            nowElapsedRealtimeMs <= suppressDeadline &&
+            backgroundDurationMs <= SAF_SUPPRESS_MAX_WINDOW_MS
+        ) {
+            lastBackgroundElapsedMs = 0L
+            return
+        }
+
         val shouldLock = evaluateAppLockNeedUseCase(
             biometricLockEnabled = settings.biometricLockEnabled,
             biometricTimeoutSeconds = settings.biometricTimeoutSeconds,
@@ -358,6 +375,7 @@ class AndroidAppLockRepository @Inject constructor(
 
     override fun markUnlocked(nowElapsedRealtimeMs: Long) {
         lastBackgroundElapsedMs = 0L
+        suppressUntilElapsedMs = 0L
         _isLocked.value = false
     }
 
@@ -368,6 +386,12 @@ class AndroidAppLockRepository @Inject constructor(
     }
 
     override fun setSuppressNextBackgroundLock(suppress: Boolean) {
-        suppressNextBackgroundLock = suppress
+        val now = monotonicClock.elapsedRealtimeMs()
+        if (suppress) {
+            suppressUntilElapsedMs = now + SAF_SUPPRESS_MAX_WINDOW_MS
+        } else if (suppressUntilElapsedMs > 0L) {
+            // Keep a brief grace period so onActivityResult firing before ProcessLifecycleOwner.onStart doesn't lock.
+            suppressUntilElapsedMs = minOf(suppressUntilElapsedMs, now + SAF_POST_PICK_GRACE_MS)
+        }
     }
 }

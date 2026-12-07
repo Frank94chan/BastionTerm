@@ -531,7 +531,7 @@ class TerminalSessionManager(
             if (createdTransport is SshTerminalTransport) {
                 createdTransport.sshSession.writeTraceLogger = { msg -> traceLogon("ssh:$msg") }
             }
-            traceLogon("connected host=${session.host.label} protocol=${session.host.protocol.name}")
+            traceLogon("connected protocol=${session.host.protocol.name}")
 
             onSessionsChanged?.invoke(sessions.toList())
             session.parser.feed("\u001B[32m[✔] 会话连接就绪，已挂载交互终端。\u001B[0m\r\n\r\n")

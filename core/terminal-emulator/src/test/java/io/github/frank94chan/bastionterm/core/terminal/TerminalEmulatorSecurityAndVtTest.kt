@@ -104,4 +104,18 @@ class TerminalEmulatorSecurityAndVtTest {
         assertEquals(0, snap.scrollbackSize)
         assertEquals(4, snap.activeRowCount)
     }
+
+    @Test
+    fun testOscTitleSanitizesControlAndBidiCharactersAndCapsLength() {
+        val buf = TerminalBuffer(80, 24)
+        val parser = TerminalParser(buf)
+        val longTitle = "prod\r\n-evil\u202E" + "a".repeat(200)
+        parser.feed("\u001B]2;$longTitle\u0007")
+        val sanitized = buf.windowTitle.orEmpty()
+        assertFalse(sanitized.contains('\r'))
+        assertFalse(sanitized.contains('\n'))
+        assertFalse(sanitized.contains('\u202E'))
+        assertEquals(128, sanitized.length)
+        assertTrue(sanitized.startsWith("prod-evila"))
+    }
 }

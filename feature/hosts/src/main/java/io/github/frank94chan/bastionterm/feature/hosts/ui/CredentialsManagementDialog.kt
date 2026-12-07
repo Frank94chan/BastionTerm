@@ -59,10 +59,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -85,7 +84,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
 import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.LocalIsAppLocked
+import io.github.frank94chan.bastionterm.core.designsystem.security.copySensitiveTextToClipboard
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.model.AuthType
 import io.github.frank94chan.bastionterm.core.model.Host
@@ -110,6 +112,13 @@ fun CredentialsManagementDialog(
     val biometricProtectSecrets by viewModel.biometricProtectSecrets.collectAsState()
     val revealedIdentityIds by viewModel.revealedIdentityIds.collectAsState()
     val revealedPrivateKeyIds by viewModel.revealedPrivateKeyIds.collectAsState()
+    val isAppLocked = LocalIsAppLocked.current
+
+    LaunchedEffect(isAppLocked) {
+        if (isAppLocked) {
+            viewModel.clearSensitiveReveals()
+        }
+    }
 
     DisposableEffect(Unit) {
         viewModel.refreshKnownHosts()
@@ -637,8 +646,12 @@ fun CredentialsManagementDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("SSH Public Key", kp.publicKeyOpenSsh))
+                                copySensitiveTextToClipboard(
+                                    context = context,
+                                    label = "SSH Public Key",
+                                    text = kp.publicKeyOpenSsh,
+                                    isSensitive = false
+                                )
                                 Toast.makeText(context, "已复制公钥", Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.weight(1f)
@@ -675,6 +688,7 @@ fun CredentialsManagementDialog(
                     }
 
                     if (isPrivateRevealed) {
+                        ApplySecureDialogWindowPolicy(forceSecure = true)
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -698,9 +712,13 @@ fun CredentialsManagementDialog(
                                 }
                                 TextButton(
                                     onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("SSH Private Key", kp.privateKeyOpenSsh))
-                                        Toast.makeText(context, "已复制私钥至剪贴板", Toast.LENGTH_SHORT).show()
+                                        copySensitiveTextToClipboard(
+                                            context = context,
+                                            label = "SSH Private Key",
+                                            text = kp.privateKeyOpenSsh,
+                                            isSensitive = true
+                                        )
+                                        Toast.makeText(context, "已安全复制私钥至剪贴板", Toast.LENGTH_SHORT).show()
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
@@ -859,6 +877,12 @@ fun EditIdentityDialog(
     var passphrase by remember { mutableStateOf(identity?.passphrase ?: "") }
     var isDefault by remember { mutableStateOf(identity?.isDefault ?: false) }
     var isPasswordVisible by remember { mutableStateOf(false) }
+    val isAppLocked = LocalIsAppLocked.current
+    LaunchedEffect(isAppLocked) {
+        if (isAppLocked) {
+            isPasswordVisible = false
+        }
+    }
 
     FullScreenDialog(
         onDismissRequest = onDismiss

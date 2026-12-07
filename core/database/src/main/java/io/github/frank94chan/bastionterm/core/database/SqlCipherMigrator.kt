@@ -16,17 +16,28 @@ import java.nio.charset.StandardCharsets
 object SqlCipherMigrator {
 
     private const val TAG = "SqlCipherMigrator"
+    private val HEX_ASCII = "0123456789abcdef".toByteArray(StandardCharsets.US_ASCII)
 
     /**
-     * 将 32 字节 (256-bit) 主密钥格式化为 SQLCipher 原生 Raw Key 字节数组 ("x'<64hex>'")
+     * 将 32 字节 (256-bit) 主密钥格式化为 SQLCipher 原生 Raw Key 字节数组 ("x'<64hex>'")，
+     * 全程在字节数组完成编码，避免在 JVM 堆中创建不可变 String 副本。
      */
     @JvmStatic
     fun formatRawKey(dbKey: ByteArray?): ByteArray {
         require(dbKey != null && dbKey.size == 32) {
             "SQLCipher Raw Key 必须为精确 32 字节 (256-bit)，当前: ${dbKey?.size ?: 0}"
         }
-        val hex = bytesToHex(dbKey)
-        return "x'$hex'".toByteArray(StandardCharsets.US_ASCII)
+        val out = ByteArray(67)
+        out[0] = 'x'.code.toByte()
+        out[1] = '\''.code.toByte()
+        var pos = 2
+        for (b in dbKey) {
+            val v = b.toInt() and 0xFF
+            out[pos++] = HEX_ASCII[v ushr 4]
+            out[pos++] = HEX_ASCII[v and 0x0F]
+        }
+        out[pos] = '\''.code.toByte()
+        return out
     }
 
     /**
@@ -117,8 +128,12 @@ object SqlCipherMigrator {
                 sourcePlaintextDb?.close()
             } catch (_: Throwable) {}
             if (encryptedTemp.exists()) encryptedTemp.delete()
-            if (!dbFile.exists() && backupPlaintext.exists()) {
-                backupPlaintext.renameTo(dbFile)
+            if (backupPlaintext.exists()) {
+                if (!dbFile.exists()) {
+                    backupPlaintext.renameTo(dbFile)
+                } else {
+                    backupPlaintext.delete()
+                }
             }
             return false
         }

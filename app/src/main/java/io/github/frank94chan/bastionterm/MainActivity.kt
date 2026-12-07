@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -68,12 +69,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import io.github.frank94chan.bastionterm.core.designsystem.adaptive.rememberAppWidthSizeClass
 import io.github.frank94chan.bastionterm.core.designsystem.adaptive.shouldEnableDualPane
 import io.github.frank94chan.bastionterm.core.designsystem.adaptive.shouldLockPortraitOrientation
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
 import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.LocalIsAppLocked
+import io.github.frank94chan.bastionterm.core.designsystem.security.LocalSecureScreenProtection
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.domain.model.DatabaseSessionState
 import io.github.frank94chan.bastionterm.core.model.AppVersion
@@ -183,11 +189,16 @@ class MainActivity : FragmentActivity() {
             }
 
             // 响应式应用全局防录屏/防截屏安全策略 (FLAG_SECURE；锁屏状态下强制防截屏或跟随安全配置)
-            LaunchedEffect(currentSettings.secureScreenProtectionEnabled, appLockState.isLocked) {
-                applySecureScreenProtection(currentSettings.secureScreenProtectionEnabled || appLockState.isLocked)
+            val effectiveSecureScreen = currentSettings.secureScreenProtectionEnabled || appLockState.isLocked
+            LaunchedEffect(effectiveSecureScreen) {
+                applySecureScreenProtection(effectiveSecureScreen)
             }
 
-            CompositionLocalProvider(LocalBiometricPromptGateway provides biometricGateway) {
+            CompositionLocalProvider(
+                LocalBiometricPromptGateway provides biometricGateway,
+                LocalIsAppLocked provides appLockState.isLocked,
+                LocalSecureScreenProtection provides effectiveSecureScreen
+            ) {
                 BastionTermTheme(
                     themeMode = currentSettings.themeMode,
                     dynamicColor = currentSettings.dynamicColorEnabled,
@@ -278,7 +289,7 @@ class MainActivity : FragmentActivity() {
                                                         onConnectBatchReady = { resolutions ->
                                                             mainViewModel.connectResolvedBatch(resolutions)
                                                         },
-                                                        initialImportUri = incomingUriString,
+                                                        initialImportUri = if (!appLockState.isLocked) incomingUriString else null,
                                                         onOpenExtraKeysCustomization = {
                                                             mainViewModel.setShowGlobalExtraKeysSheet(true)
                                                         }
@@ -332,7 +343,7 @@ class MainActivity : FragmentActivity() {
                                             onConnectBatchReady = { resolutions ->
                                                 mainViewModel.connectResolvedBatch(resolutions)
                                             },
-                                            initialImportUri = incomingUriString,
+                                            initialImportUri = if (!appLockState.isLocked) incomingUriString else null,
                                             onOpenExtraKeysCustomization = {
                                                 mainViewModel.setShowGlobalExtraKeysSheet(true)
                                             }
@@ -376,20 +387,31 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
-                            // 全屏隐私应用锁覆盖层
+                            // 全屏隐私应用锁覆盖层（独立全屏 Dialog 窗口置顶，阻断任何已打开 Dialog/Sheet 透视，并强制锁定 FLAG_SECURE）
                             if (appLockState.isLocked) {
-                                BackHandler(enabled = true) {
-                                    moveTaskToBack(true)
-                                }
-                                AppLockOverlay(
-                                    uiState = appLockState,
-                                    onRefreshAvailability = { appLockViewModel.refreshAvailability() },
-                                    onAuthSucceeded = { appLockViewModel.onAuthenticationSucceeded() },
-                                    onAuthError = { err -> appLockViewModel.onAuthenticationError(err) },
-                                    onDisableLockWhenHardwareRemoved = {
-                                        appLockViewModel.disableLockWhenHardwareRemoved()
+                                Dialog(
+                                    onDismissRequest = {},
+                                    properties = DialogProperties(
+                                        usePlatformDefaultWidth = false,
+                                        decorFitsSystemWindows = false,
+                                        dismissOnBackPress = false,
+                                        dismissOnClickOutside = false
+                                    )
+                                ) {
+                                    ApplySecureDialogWindowPolicy(forceSecure = true)
+                                    BackHandler(enabled = true) {
+                                        moveTaskToBack(true)
                                     }
-                                )
+                                    AppLockOverlay(
+                                        uiState = appLockState,
+                                        onRefreshAvailability = { appLockViewModel.refreshAvailability() },
+                                        onAuthSucceeded = { appLockViewModel.onAuthenticationSucceeded() },
+                                        onAuthError = { err -> appLockViewModel.onAuthenticationError(err) },
+                                        onDisableLockWhenHardwareRemoved = {
+                                            appLockViewModel.disableLockWhenHardwareRemoved()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -409,6 +431,9 @@ class MainActivity : FragmentActivity() {
         if (hasFocus) {
             refreshRateController?.applyPolicy(mainViewModel.settings.value.refreshRatePolicy)
         }
+        val shouldSecure = mainViewModel.settings.value.secureScreenProtectionEnabled ||
+            appLockViewModel.uiState.value.isLocked
+        syncSecureFlagAcrossAppWindows(shouldSecure)
     }
 
     override fun onDestroy() {
@@ -445,7 +470,7 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * 动态应用/清除窗口安全标志 (FLAG_SECURE)
+     * 动态应用/清除窗口安全标志 (FLAG_SECURE)，并同步至同进程所有 Dialog/ModalBottomSheet 子窗口
      */
     private fun applySecureScreenProtection(enabled: Boolean) {
         try {
@@ -454,8 +479,30 @@ class MainActivity : FragmentActivity() {
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
+            syncSecureFlagAcrossAppWindows(enabled)
         } catch (e: Throwable) {
-            e.printStackTrace()
+            if (BuildConfig.DEBUG) e.printStackTrace()
+        }
+    }
+
+    private fun syncSecureFlagAcrossAppWindows(enabled: Boolean) {
+        runCatching {
+            val wm = windowManager ?: return
+            for (rootView in WindowInspector.getGlobalWindowViews()) {
+                val lp = rootView.layoutParams as? WindowManager.LayoutParams ?: continue
+                val hasFlag = (lp.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                if (hasFlag != enabled && rootView.isAttachedToWindow) {
+                    val updated = WindowManager.LayoutParams().apply {
+                        copyFrom(lp)
+                        flags = if (enabled) {
+                            lp.flags or WindowManager.LayoutParams.FLAG_SECURE
+                        } else {
+                            lp.flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+                        }
+                    }
+                    wm.updateViewLayout(rootView, updated)
+                }
+            }
         }
     }
 }

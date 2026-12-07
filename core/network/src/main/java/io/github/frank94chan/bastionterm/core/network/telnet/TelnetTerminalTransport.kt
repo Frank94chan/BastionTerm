@@ -62,7 +62,11 @@ class TelnetTerminalTransport(
         TerminalTransportTelemetry(
             protocol = ConnectionProtocol.TELNET,
             isCleartext = !config.useTls,
-            detailText = if (config.useTls) "Telnet over TLS" else "明文传输"
+            detailText = when {
+                !config.useTls -> "明文传输"
+                config.verifyTlsCertificate -> "Telnet over TLS"
+                else -> "Telnet over TLS (未校验主机名)"
+            }
         )
     )
     override val telemetryFlow: StateFlow<TerminalTransportTelemetry> = _telemetryFlow.asStateFlow()

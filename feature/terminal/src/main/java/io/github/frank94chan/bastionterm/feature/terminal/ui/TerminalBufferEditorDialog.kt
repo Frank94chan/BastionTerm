@@ -92,6 +92,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
+import io.github.frank94chan.bastionterm.core.designsystem.security.copySensitiveTextToClipboard
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 
 /**
@@ -204,6 +206,7 @@ fun TerminalBufferEditorDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        ApplySecureDialogWindowPolicy()
         Scaffold(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier
@@ -307,7 +310,12 @@ fun TerminalBufferEditorDialog(
                             // 一键复制全部
                             IconButton(
                                 onClick = {
-                                    systemClipboard.setPrimaryClip(android.content.ClipData.newPlainText("terminal_buffer", editorTextValue.text))
+                                    copySensitiveTextToClipboard(
+                                        context = context,
+                                        label = "terminal_buffer",
+                                        text = editorTextValue.text,
+                                        isSensitive = true
+                                    )
                                     Toast.makeText(context, "已复制全部文本 (${charCount} 字符)", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.size(36.dp)
@@ -648,7 +656,12 @@ fun TerminalBufferEditorDialog(
                                         val minIdx = kotlin.math.min(selection.start, selection.end)
                                         val maxIdx = kotlin.math.max(selection.start, selection.end)
                                         val selected = editorTextValue.text.substring(minIdx, maxIdx)
-                                        systemClipboard.setPrimaryClip(android.content.ClipData.newPlainText("terminal_selection", selected))
+                                        copySensitiveTextToClipboard(
+                                            context = context,
+                                            label = "terminal_selection",
+                                            text = selected,
+                                            isSensitive = true
+                                        )
                                         Toast.makeText(context, "已复制所选内容", Toast.LENGTH_SHORT).show()
                                     },
                                     shape = RoundedCornerShape(8.dp),
@@ -796,6 +809,15 @@ private fun shareBufferAsTextFile(context: Context, sessionTitle: String, text: 
         val cleanName = sessionTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val fileName = "terminal_buffer_${cleanName}_${System.currentTimeMillis()}.txt"
         val logsDir = File(context.cacheDir, "logs").apply { if (!exists()) mkdirs() }
+        // 自动清理超过 24 小时的历史明文终端导出缓存文件，防止敏感输出长期残留
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            logsDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) {
+                    f.delete()
+                }
+            }
+        }
         val cacheFile = File(logsDir, fileName)
         cacheFile.writeText(text, Charsets.UTF_8)
 

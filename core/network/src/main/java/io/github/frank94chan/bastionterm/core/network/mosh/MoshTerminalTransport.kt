@@ -95,6 +95,7 @@ class MoshTerminalTransport(
 
     private var remoteAddress: InetSocketAddress? = null
     private var ocbCipher: MoshOcbCipher? = null
+    private val replayWindow = MoshReplayWindow()
     private val reassembler = MoshFragmentReassembler()
 
     private val socketLock = Any()
@@ -131,6 +132,7 @@ class MoshTerminalTransport(
         val cipher = MoshOcbCipher(keyBytes)
         java.util.Arrays.fill(keyBytes, 0.toByte())
         ocbCipher = cipher
+        replayWindow.reset()
 
         val resolvedIp = targetIp ?: InetAddress.getByName(host.hostname)
         remoteAddress = InetSocketAddress(resolvedIp, udpPort)
@@ -305,6 +307,7 @@ class MoshTerminalTransport(
         val cipher = ocbCipher ?: return
         val decoded = runCatching { cipher.decrypt(raw) }.getOrNull() ?: return
         if (decoded.direction != MoshDirection.SERVER_TO_CLIENT) return
+        if (!replayWindow.acceptAndMark(decoded.sequence)) return
 
         val now = System.currentTimeMillis()
         lastServerPacketAtMs = now

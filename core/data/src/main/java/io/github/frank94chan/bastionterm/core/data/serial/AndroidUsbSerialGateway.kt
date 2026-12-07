@@ -74,7 +74,12 @@ class AndroidUsbSerialGateway @Inject constructor(
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                refreshDevices()
+                val action = intent?.action ?: return
+                if (action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+                    action == UsbManager.ACTION_USB_DEVICE_DETACHED
+                ) {
+                    refreshDevices()
+                }
             }
         }
         runCatching {

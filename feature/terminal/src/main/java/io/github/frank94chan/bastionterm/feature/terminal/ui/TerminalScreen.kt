@@ -116,6 +116,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import io.github.frank94chan.bastionterm.core.designsystem.components.TerminalRttHudPill
 import io.github.frank94chan.bastionterm.core.designsystem.components.TerminalTelemetryDetailDialog
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
+import io.github.frank94chan.bastionterm.core.designsystem.security.copySensitiveTextToClipboard
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.designsystem.theme.TerminalColorSchemes
 import io.github.frank94chan.bastionterm.core.model.SelectionHighlightStyle
@@ -743,7 +745,7 @@ fun TerminalScreen(
                 onCopySelected = {
                     val copied = terminalViewRef?.copySelectedText() ?: ""
                     if (copied.isNotEmpty()) {
-                        systemClipboard.setPrimaryClip(android.content.ClipData.newPlainText("terminal_copy", copied))
+                        copySensitiveTextToClipboard(context, "terminal_copy", copied, isSensitive = true)
                         android.widget.Toast.makeText(context, "已复制选中文本 (${copied.length} 字符)", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -1151,7 +1153,7 @@ fun TerminalScreen(
                 } else {
                     activeSession.buffer.getAllText()
                 }
-                systemClipboard.setPrimaryClip(android.content.ClipData.newPlainText("terminal_copy", textToCopy))
+                copySensitiveTextToClipboard(context, "terminal_copy", textToCopy, isSensitive = true)
                 android.widget.Toast.makeText(context, "已复制内容 (${textToCopy.length} 字符)", android.widget.Toast.LENGTH_SHORT).show()
             },
             onOpenFullBufferEditor = {
@@ -1160,8 +1162,15 @@ fun TerminalScreen(
             onPaste = {
                 val clip = systemClipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                 if (!clip.isNullOrEmpty()) {
-                    terminalViewRef?.scrollToBottom()
-                    activeSession.transport?.write(clip)
+                    val viewRef = terminalViewRef
+                    if (viewRef != null) {
+                        viewRef.pasteText(clip)
+                    } else {
+                        val sanitized = TerminalInputHandler.sanitizeClipboardPasteText(clip)
+                        if (sanitized.isNotEmpty()) {
+                            activeSession.transport?.write(sanitized)
+                        }
+                    }
                 }
             },
             onSendCtrlC = {
@@ -1595,7 +1604,10 @@ fun TerminalPasswordDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.imePadding(),
         icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("输入 SSH 登录凭据", fontWeight = FontWeight.Bold) },
+        title = {
+            ApplySecureDialogWindowPolicy(forceSecure = true)
+            Text("输入 SSH 登录凭据", fontWeight = FontWeight.Bold)
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(

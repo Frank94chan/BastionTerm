@@ -31,6 +31,7 @@ class BastionTermApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        cleanupStaleExportCache()
 
         TerminalSessionService.keepAlivePulseHandler = {
             sessionManager.performBackgroundKeepAliveTick()
@@ -67,5 +68,18 @@ class BastionTermApplication : Application() {
                 }
             }
         })
+    }
+
+    private fun cleanupStaleExportCache() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            listOf("logs", "vaults").forEach { subDir ->
+                java.io.File(cacheDir, subDir).takeIf { it.isDirectory }?.listFiles()?.forEach { file ->
+                    if (file.isFile && file.lastModified() < cutoff) {
+                        file.delete()
+                    }
+                }
+            }
+        }
     }
 }

@@ -85,8 +85,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.LocalIsAppLocked
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
 import io.github.frank94chan.bastionterm.core.designsystem.components.rememberParsedColor
@@ -174,6 +177,14 @@ fun AddOrEditHostDialog(
     var password by remember { mutableStateOf(initialIdentity?.plainPassword ?: "") }
     var selectedKeyId by remember { mutableStateOf(initialIdentity?.keyId) }
     var showPassword by remember { mutableStateOf(false) }
+    val hostEditContext = LocalContext.current
+    val hostEditBiometricGateway = LocalBiometricPromptGateway.current
+    val isAppLocked = LocalIsAppLocked.current
+    LaunchedEffect(isAppLocked) {
+        if (isAppLocked) {
+            showPassword = false
+        }
+    }
 
     // Tab 3: 自动化与执行 (Post-Login Commands / Templates)
     var selectedSnippetId by remember { mutableStateOf(host?.snippetId) }
@@ -806,10 +817,32 @@ fun AddOrEditHostDialog(
                                         shape = RoundedCornerShape(10.dp),
                                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                         trailingIcon = {
-                                            IconButton(onClick = { showPassword = !showPassword }) {
+                                            IconButton(onClick = {
+                                                if (showPassword) {
+                                                    showPassword = false
+                                                } else if (defaultSettings.biometricProtectSecrets &&
+                                                    password.isNotEmpty() &&
+                                                    hostEditBiometricGateway?.canAuthenticate() == true
+                                                ) {
+                                                    hostEditBiometricGateway.authenticate(
+                                                        title = "查看主机登录密码",
+                                                        subtitle = "查看已保存的明文密码需要验证身份",
+                                                        onSuccess = { showPassword = true },
+                                                        onError = { err ->
+                                                            android.widget.Toast.makeText(
+                                                                hostEditContext,
+                                                                err,
+                                                                android.widget.Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    )
+                                                } else {
+                                                    showPassword = true
+                                                }
+                                            }) {
                                                 Icon(
                                                     if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                    contentDescription = null
+                                                    contentDescription = if (showPassword) "隐藏密码" else "查看密码"
                                                 )
                                             }
                                         },

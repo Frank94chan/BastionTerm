@@ -217,6 +217,17 @@ class Phase3DomainUseCasesTest {
 
         val withHidden = useCase.sortAndFilter(items, showHidden = true, sortOrder = SftpSortOrder.NAME_ASC)
         assertEquals(listOf("alpha", ".env", "zebra.log"), withHidden.map { it.name })
+
+        // Reject path traversal segments in SFTP remote child names
+        for (bad in listOf("..", "../../.ssh/authorized_keys", "foo/../bar", "a\\b", "test\u0000.txt")) {
+            var rejected = false
+            try {
+                useCase.joinRemotePath("/home/ops", bad)
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("Expected traversal rejection for '$bad'", rejected)
+        }
     }
 
     @Test

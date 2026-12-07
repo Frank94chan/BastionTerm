@@ -336,6 +336,40 @@ fun TelnetProtocolConfigCard(
                         onCheckedChange = { onConfigChange(config.copy(verifyTlsCertificate = it)) }
                     )
                 }
+                if (!config.verifyTlsCertificate) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = sshColors.warningContainer,
+                        border = BorderStroke(1.dp, sshColors.warning.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = sshColors.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                SingleLineBadge(
+                                    text = "⚠️ 已放宽 TLS 主机名校验",
+                                    containerColor = sshColors.warning.copy(alpha = 0.2f),
+                                    contentColor = sshColors.onWarningContainer
+                                )
+                                Text(
+                                    text = "仅仍验证系统 CA 信任链，但不再比对服务器域名/IP 与证书 SAN（存在跨域名中间人替换风险），生产环境建议始终开启校验。",
+                                    fontSize = 11.sp,
+                                    color = sshColors.onWarningContainer,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),

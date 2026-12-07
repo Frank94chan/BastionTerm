@@ -794,12 +794,16 @@ fun EditHighlightRuleDialog(
                     }
                 }
                 val patternSyntaxError = remember(pattern, isRegex) {
-                    if (!isRegex || pattern.isBlank()) null
-                    else try {
-                        Pattern.compile(pattern.trim())
-                        null
-                    } catch (e: Exception) {
-                        "正则语法无效: ${e.localizedMessage ?: "请检查括号或转义符"}"
+                    val trimmed = pattern.trim()
+                    when {
+                        trimmed.length > 512 -> "表达式长度不能超过 512 个字符"
+                        !isRegex || trimmed.isEmpty() -> null
+                        else -> try {
+                            Pattern.compile(trimmed)
+                            null
+                        } catch (e: Exception) {
+                            "正则语法无效: ${e.localizedMessage ?: "请检查括号或转义符"}"
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))

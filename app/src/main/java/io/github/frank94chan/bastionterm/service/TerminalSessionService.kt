@@ -248,7 +248,7 @@ class TerminalSessionService : Service() {
                 wifiLock?.acquire()
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("TerminalSessionService", "Failed to acquire power/wifi locks: ${e.message}")
         }
     }
 
@@ -264,7 +264,7 @@ class TerminalSessionService : Service() {
             }
             wifiLock = null
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("TerminalSessionService", "Failed to release power/wifi locks: ${e.message}")
         }
     }
 
@@ -544,7 +544,7 @@ class TerminalSessionService : Service() {
                         appContext.startForegroundService(intent)
                         true
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        android.util.Log.w("TerminalSessionService", "startForegroundService failed: ${e.message}")
                         false
                     }
                 }

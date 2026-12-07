@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -37,14 +38,45 @@ class PortForwardingController(private val session: Session) {
     // 记录已激活规则对应的真实分配端口 (解决 bindPort=0 自动分配端口的追踪与关闭问题)
     private val activeRules = ConcurrentHashMap<String, Int>()
 
-    // SOCKS5 代理服务器上下文管理
+    // SOCKS5 代理服务器上下文管理（限制并发客户端上限防止本地资源耗尽）
     private data class Socks5ServerContext(
         val serverSocket: ServerSocket,
         val job: Job,
-        val openSockets: MutableSet<Socket> = Collections.synchronizedSet(mutableSetOf())
+        val openSockets: MutableSet<Socket> = Collections.synchronizedSet(mutableSetOf()),
+        val clientPermits: Semaphore = Semaphore(MAX_SOCKS5_CONCURRENT_CLIENTS)
     )
     private val activeSocksServers = ConcurrentHashMap<String, Socks5ServerContext>()
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    companion object {
+        private const val MAX_SOCKS5_CONCURRENT_CLIENTS = 64
+        private val WILDCARD_BIND_ADDRESSES = setOf(
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "::0",
+            "[::0]",
+            "0:0:0:0:0:0:0:0",
+            "[0:0:0:0:0:0:0:0]"
+        )
+
+        internal fun resolveSafeBindAddress(raw: String, forceLoopback: Boolean): String {
+            val trimmed = raw.trim().removePrefix("[").removeSuffix("]")
+            if (trimmed.isEmpty() || raw.trim().lowercase() in WILDCARD_BIND_ADDRESSES || trimmed.lowercase() in WILDCARD_BIND_ADDRESSES) {
+                return "127.0.0.1"
+            }
+            if (forceLoopback) {
+                val isLoopback = trimmed == "127.0.0.1" ||
+                    trimmed.equals("localhost", ignoreCase = true) ||
+                    trimmed == "::1" ||
+                    runCatching { InetAddress.getByName(trimmed).isLoopbackAddress }.getOrDefault(false)
+                if (!isLoopback) {
+                    return "127.0.0.1"
+                }
+            }
+            return trimmed
+        }
+    }
 
     private val _tunnelStatesFlow = MutableStateFlow<Map<String, ActiveTunnelState>>(emptyMap())
     val tunnelStatesFlow: StateFlow<Map<String, ActiveTunnelState>> = _tunnelStatesFlow.asStateFlow()
@@ -67,12 +99,11 @@ class PortForwardingController(private val session: Session) {
             it + (rule.id to ActiveTunnelState(rule, ActiveTunnelStatus.STARTING, 0, null))
         }
 
-        // 安全收敛：默认绑定回环接口 127.0.0.1，防止意外绑定 0.0.0.0 将代理或内网服务暴露在移动网络或公共局域网中
-        val safeBindAddress = if (rule.bindAddress.isBlank() || rule.bindAddress == "0.0.0.0") {
-            "127.0.0.1"
-        } else {
-            rule.bindAddress
-        }
+        // 安全收敛：阻止 IPv4/IPv6 通配绑定 (0.0.0.0 / ::)，且未鉴权 SOCKS5 代理强制绑定回环地址
+        val safeBindAddress = resolveSafeBindAddress(
+            raw = rule.bindAddress,
+            forceLoopback = rule.forwardType == ForwardType.DYNAMIC_SOCKS5
+        )
 
         try {
             val assignedPort = when (rule.forwardType) {
@@ -139,10 +170,18 @@ class PortForwardingController(private val session: Session) {
                     break
                 }
                 val serverContext = activeSocksServers[ruleId] ?: break
+                if (!serverContext.clientPermits.tryAcquire()) {
+                    runCatching { clientSocket.close() }
+                    continue
+                }
                 serverContext.openSockets.add(clientSocket)
 
                 coroutineScope.launch {
-                    handleSocks5Client(clientSocket, serverContext)
+                    try {
+                        handleSocks5Client(clientSocket, serverContext)
+                    } finally {
+                        serverContext.clientPermits.release()
+                    }
                 }
             }
         } finally {
@@ -164,8 +203,18 @@ class PortForwardingController(private val session: Session) {
                 return
             }
             val nMethods = input.readByte().toInt() and 0xFF
+            if (nMethods == 0) {
+                clientSocket.close()
+                return
+            }
             val methods = ByteArray(nMethods)
             input.readFully(methods)
+            if (methods.none { (it.toInt() and 0xFF) == 0x00 }) {
+                // 不支持的认证方法 (0xFF)
+                output.write(byteArrayOf(0x05.toByte(), 0xFF.toByte()))
+                output.flush()
+                return
+            }
 
             // 回复无需认证 (0x05, 0x00)
             output.write(byteArrayOf(0x05.toByte(), 0x00.toByte()))
@@ -208,6 +257,11 @@ class PortForwardingController(private val session: Session) {
                 }
             }
             val targetPort = input.readUnsignedShort()
+            if (targetHost.isBlank() || targetPort !in 1..65535) {
+                output.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                output.flush()
+                return
+            }
 
             if (!session.isConnected) {
                 output.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
@@ -243,11 +297,10 @@ class PortForwardingController(private val session: Session) {
     }
 
     suspend fun stopForward(rule: PortForwardRule) = withContext(Dispatchers.IO) {
-        val safeBindAddress = if (rule.bindAddress.isBlank() || rule.bindAddress == "0.0.0.0") {
-            "127.0.0.1"
-        } else {
-            rule.bindAddress
-        }
+        val safeBindAddress = resolveSafeBindAddress(
+            raw = rule.bindAddress,
+            forceLoopback = rule.forwardType == ForwardType.DYNAMIC_SOCKS5
+        )
         val portToClose = activeRules[rule.id] ?: rule.bindPort
 
         try {

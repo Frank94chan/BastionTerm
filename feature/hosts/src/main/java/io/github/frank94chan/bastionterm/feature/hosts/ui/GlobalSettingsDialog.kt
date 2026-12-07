@@ -1034,8 +1034,22 @@ fun GlobalSettingsDialog(
                                     checked = biometricLockEnabled,
                                     onCheckedChange = { enable ->
                                         if (!enable) {
-                                            biometricLockEnabled = false
-                                            triggerSave()
+                                            if (biometricLockEnabled && biometricGateway?.canAuthenticate() == true) {
+                                                biometricGateway.authenticate(
+                                                    title = "关闭应用锁",
+                                                    subtitle = "关闭生物识别/设备凭据应用锁需要验证您的身份",
+                                                    onSuccess = {
+                                                        biometricLockEnabled = false
+                                                        triggerSave()
+                                                    },
+                                                    onError = { err ->
+                                                        Toast.makeText(dialogContext, err, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                            } else {
+                                                biometricLockEnabled = false
+                                                triggerSave()
+                                            }
                                         } else {
                                             val canAuth = biometricGateway?.canAuthenticate()
                                                 ?: viewModel.canUseBiometricOrDeviceCredential()
@@ -1114,8 +1128,22 @@ fun GlobalSettingsDialog(
                                 checked = biometricProtectSecrets,
                                 onCheckedChange = { enable ->
                                     if (!enable) {
-                                        biometricProtectSecrets = false
-                                        triggerSave()
+                                        if (biometricProtectSecrets && biometricGateway?.canAuthenticate() == true) {
+                                            biometricGateway.authenticate(
+                                                title = "关闭敏感信息二次验证",
+                                                subtitle = "关闭明文凭据与备份导出二次验证需要验证身份",
+                                                onSuccess = {
+                                                    biometricProtectSecrets = false
+                                                    triggerSave()
+                                                },
+                                                onError = { err ->
+                                                    Toast.makeText(dialogContext, err, Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        } else {
+                                            biometricProtectSecrets = false
+                                            triggerSave()
+                                        }
                                     } else {
                                         val canAuth = biometricGateway?.canAuthenticate()
                                             ?: viewModel.canUseBiometricOrDeviceCredential()

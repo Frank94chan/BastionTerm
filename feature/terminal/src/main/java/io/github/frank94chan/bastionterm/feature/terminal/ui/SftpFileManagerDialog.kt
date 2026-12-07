@@ -83,6 +83,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.model.RemoteFileItem
 import io.github.frank94chan.bastionterm.core.model.SftpSortOrder
@@ -143,6 +144,7 @@ fun SftpFileManagerDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        ApplySecureDialogWindowPolicy()
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.surface,

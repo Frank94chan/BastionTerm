@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
+import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
 import io.github.frank94chan.bastionterm.core.designsystem.components.rememberSoftFolderAccent
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.model.AuthType
@@ -151,7 +152,10 @@ fun ExportVaultDialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
         modifier = Modifier.imePadding(),
         icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("加密备份与导出 (.btvault)", fontWeight = FontWeight.Bold) },
+        title = {
+            ApplySecureDialogWindowPolicy(forceSecure = true)
+            Text("加密备份与导出 (.btvault)", fontWeight = FontWeight.Bold)
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -543,7 +547,10 @@ fun ExportPreviewDialog(
                 tint = if (plan.hasCrossBoundaryRisk) sshColors.warning else MaterialTheme.colorScheme.primary
             )
         },
-        title = { Text("子集导出关联依赖确认", fontWeight = FontWeight.Bold) },
+        title = {
+            ApplySecureDialogWindowPolicy()
+            Text("子集导出关联依赖确认", fontWeight = FontWeight.Bold)
+        },
         text = {
             Column(
                 modifier = Modifier

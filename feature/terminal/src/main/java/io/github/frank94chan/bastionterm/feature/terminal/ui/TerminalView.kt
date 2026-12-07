@@ -976,10 +976,13 @@ class TerminalView @JvmOverloads constructor(
                 try {
                     val flags = if (rule.isCaseSensitive) 0 else Pattern.CASE_INSENSITIVE
                     val pattern = if (rule.isRegex) {
-                        Pattern.compile(rule.pattern, flags)
+                        val trimmed = rule.pattern.trim()
+                        if (trimmed.isEmpty() || trimmed.length > MAX_HIGHLIGHT_REGEX_LENGTH) null
+                        else Pattern.compile(trimmed, flags)
                     } else {
-                        Pattern.compile(Pattern.quote(rule.pattern), flags)
-                    }
+                        if (rule.pattern.isEmpty() || rule.pattern.length > MAX_HIGHLIGHT_REGEX_LENGTH) null
+                        else Pattern.compile(Pattern.quote(rule.pattern), flags)
+                    } ?: return@mapNotNull null
                     val fg = rule.fgColorHex?.let { runCatching { it.toColorInt() }.getOrDefault(0) } ?: 0
                     val bg = rule.bgColorHex?.let { runCatching { it.toColorInt() }.getOrDefault(0) } ?: 0
                     CachedHighlightRule(pattern, fg, bg, rule.isBold, rule.isUnderline)
@@ -1056,18 +1059,31 @@ class TerminalView @JvmOverloads constructor(
         }
 
         val lineText = reusableLineSb.toString()
+        val scanText: CharSequence = if (lineText.length > MAX_HIGHLIGHT_LINE_CHARS) {
+            lineText.substring(0, MAX_HIGHLIGHT_LINE_CHARS)
+        } else {
+            lineText
+        }
+        val scannedLimit = scanText.length
         for (rule in cachedHighlights) {
-            val matcher = rule.pattern.matcher(lineText)
-            while (matcher.find()) {
-                val startCharIdx = matcher.start()
-                val endCharIdx = matcher.end()
-                for (ci in startCharIdx until endCharIdx) {
-                    if (ci < charCount) {
-                        val col = reusableColMapping[ci]
-                        if (rule.fgColor != 0) entry.fgOverride[col] = rule.fgColor
-                        if (rule.bgColor != 0) entry.bgOverride[col] = rule.bgColor
-                        if (rule.isBold) entry.boldOverride[col] = true
-                        if (rule.isUnderline) entry.underlineOverride[col] = true
+            runCatching {
+                val guardedInput = BoundedCharSequence(scanText, MAX_REGEX_CHAR_READS_PER_LINE)
+                val matcher = rule.pattern.matcher(guardedInput)
+                while (matcher.find()) {
+                    val startCharIdx = matcher.start().coerceIn(0, scannedLimit)
+                    val endCharIdx = matcher.end().coerceIn(startCharIdx, scannedLimit)
+                    if (endCharIdx == startCharIdx) {
+                        // 防止零宽正则死循环
+                        break
+                    }
+                    for (ci in startCharIdx until endCharIdx) {
+                        if (ci < charCount) {
+                            val col = reusableColMapping[ci]
+                            if (rule.fgColor != 0) entry.fgOverride[col] = rule.fgColor
+                            if (rule.bgColor != 0) entry.bgOverride[col] = rule.bgColor
+                            if (rule.isBold) entry.boldOverride[col] = true
+                            if (rule.isUnderline) entry.underlineOverride[col] = true
+                        }
                     }
                 }
             }
@@ -1075,6 +1091,40 @@ class TerminalView @JvmOverloads constructor(
 
         lineHighlightCache.put(lineId, entry)
         return entry
+    }
+
+    private class RegexWorkLimitExceededException : RuntimeException()
+
+    /**
+     * 通过限制正则引擎在单行上读取字符的步数上限，防止恶意灾难性回溯正则 (ReDoS) 阻塞 UI 主线程绘制导致 ANR。
+     */
+    private class BoundedCharSequence(
+        private val delegate: CharSequence,
+        private val maxReads: Int
+    ) : CharSequence {
+        private var reads = 0
+
+        override val length: Int
+            get() = delegate.length
+
+        override fun get(index: Int): Char {
+            if (++reads > maxReads) {
+                throw RegexWorkLimitExceededException()
+            }
+            return delegate[index]
+        }
+
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence {
+            return BoundedCharSequence(delegate.subSequence(startIndex, endIndex), maxReads - reads)
+        }
+
+        override fun toString(): String = delegate.toString()
+    }
+
+    private companion object {
+        private const val MAX_HIGHLIGHT_REGEX_LENGTH = 512
+        private const val MAX_HIGHLIGHT_LINE_CHARS = 512
+        private const val MAX_REGEX_CHAR_READS_PER_LINE = 25_000
     }
 
     private fun resolveCellColor(encoded: Int, isForeground: Boolean): Int {
@@ -1625,11 +1675,13 @@ class TerminalView @JvmOverloads constructor(
 
     fun pasteText(text: String) {
         if (text.isEmpty()) return
+        val sanitized = TerminalInputHandler.sanitizeClipboardPasteText(text)
+        if (sanitized.isEmpty()) return
         scrollToBottom()
         val payload = if (buffer.bracketedPasteEnabled) {
-            "\u001B[200~${text}\u001B[201~"
+            "\u001B[200~${sanitized}\u001B[201~"
         } else {
-            text
+            sanitized
         }
         transport?.write(payload)
     }

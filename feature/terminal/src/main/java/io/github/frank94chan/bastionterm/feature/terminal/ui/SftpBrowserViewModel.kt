@@ -181,7 +181,12 @@ class SftpBrowserViewModel @Inject constructor(
             return
         }
         val session = findSession(_uiState.value.sessionId) ?: return
-        val remoteTarget = sortFilterUseCase.joinRemotePath(_uiState.value.currentPath, clean)
+        val remoteTarget = runCatching {
+            sortFilterUseCase.joinRemotePath(_uiState.value.currentPath, clean)
+        }.getOrElse { err ->
+            _uiState.update { it.copy(errorMessage = err.message ?: "目录名称非法") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching {
@@ -207,7 +212,12 @@ class SftpBrowserViewModel @Inject constructor(
         if (clean.isEmpty() || clean == item.name) return
         val session = findSession(_uiState.value.sessionId) ?: return
         val parentPath = sortFilterUseCase.parentRemotePath(item.path)
-        val destinationPath = sortFilterUseCase.joinRemotePath(parentPath, clean)
+        val destinationPath = runCatching {
+            sortFilterUseCase.joinRemotePath(parentPath, clean)
+        }.getOrElse { err ->
+            _uiState.update { it.copy(errorMessage = err.message ?: "重命名名称非法") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching {

@@ -98,7 +98,7 @@ class DisplayRefreshRateController(
             )
             decision
         } catch (e: Throwable) {
-            e.printStackTrace()
+            android.util.Log.w("DisplayRefreshRate", "Failed to apply display policy: ${e.message}")
             null
         }
     }

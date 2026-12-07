@@ -3,19 +3,54 @@ package io.github.frank94chan.bastionterm.core.domain.usecase
 import io.github.frank94chan.bastionterm.core.domain.repository.PortForwardRepository
 import io.github.frank94chan.bastionterm.core.model.ForwardType
 import io.github.frank94chan.bastionterm.core.model.PortForwardRule
+import java.net.InetAddress
 import javax.inject.Inject
 
 class ValidateAndSavePortForwardRuleUseCase @Inject constructor(
     private val portForwardRepository: PortForwardRepository
 ) {
+    companion object {
+        private val WILDCARD_BIND_ADDRESSES = setOf(
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "::0",
+            "[::0]",
+            "0:0:0:0:0:0:0:0",
+            "[0:0:0:0:0:0:0:0]"
+        )
+
+        /**
+         * 统一规范化监听绑定地址：拦截 IPv4/IPv6 通配符 (0.0.0.0 / ::)，并在 SOCKS5 模式下强制收敛至回环地址。
+         */
+        fun sanitizeBindAddress(raw: String, requireLoopback: Boolean = false): String {
+            val trimmed = raw.trim().removePrefix("[").removeSuffix("]")
+            if (trimmed.isEmpty() || raw.trim().lowercase() in WILDCARD_BIND_ADDRESSES || trimmed.lowercase() in WILDCARD_BIND_ADDRESSES) {
+                return "127.0.0.1"
+            }
+            if (requireLoopback) {
+                val isLoopbackLiteral = trimmed == "127.0.0.1" ||
+                    trimmed.equals("localhost", ignoreCase = true) ||
+                    trimmed == "::1" ||
+                    trimmed.equals("0:0:0:0:0:0:0:1", ignoreCase = true) ||
+                    runCatching { InetAddress.getByName(trimmed).isLoopbackAddress }.getOrDefault(false)
+                if (!isLoopbackLiteral) {
+                    return "127.0.0.1"
+                }
+            }
+            return trimmed
+        }
+    }
+
     fun normalizeAndValidate(rule: PortForwardRule): PortForwardRule {
         val trimmedName = rule.name.trim()
         require(trimmedName.isNotEmpty()) { "转发规则名称不能为空" }
 
-        // 回环安全收口：防止将 0.0.0.0 暴露在公共 Wi-Fi/蜂窝网络下
-        val safeBindAddress = rule.bindAddress.trim().let {
-            if (it.isBlank() || it == "0.0.0.0") "127.0.0.1" else it
-        }
+        // 回环安全收口：防止将 0.0.0.0 / :: 或非回环 SOCKS5 暴露在公共 Wi-Fi/蜂窝网络下
+        val safeBindAddress = sanitizeBindAddress(
+            raw = rule.bindAddress,
+            requireLoopback = rule.forwardType == ForwardType.DYNAMIC_SOCKS5
+        )
 
         when (rule.forwardType) {
             ForwardType.LOCAL -> {

@@ -201,11 +201,26 @@ class TerminalParser(
         val semicolonIdx = content.indexOf(';')
         if (semicolonIdx >= 0) {
             val cmdCode = content.substring(0, semicolonIdx).trim()
-            val title = content.substring(semicolonIdx + 1).trim()
+            val rawTitle = content.substring(semicolonIdx + 1).trim()
             if (cmdCode == "0" || cmdCode == "2") {
-                buffer.windowTitle = title
+                buffer.windowTitle = sanitizeOscTitle(rawTitle)
             }
         }
+    }
+
+    private fun sanitizeOscTitle(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(minOf(raw.length, 128))
+        for (ch in raw) {
+            val code = ch.code
+            val isControl = code < 0x20 || code in 0x7F..0x9F
+            val isBidiOverride = code in 0x202A..0x202E || code in 0x2066..0x2069 || code == 0x200E || code == 0x200F
+            if (!isControl && !isBidiOverride) {
+                sb.append(ch)
+                if (sb.length >= 128) break
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun parseCsiParamsZeroAlloc(params: String) {
