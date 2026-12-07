@@ -18,8 +18,8 @@ We take security reports seriously across all core security boundaries, includin
 - Telnet / Telnet-over-TLS and USB OTG serial permission handling
 - SQLCipher 256-bit database encryption, Android Keystore master key isolation, and database recovery flows
 - `.btvault` Argon2id + AEAD (`AES-256-GCM` / `ChaCha20-Poly1305`) encrypted vault format
-- `BiometricPrompt` app lock, `FLAG_SECURE`, and memory wiping of sensitive credentials
-- XML session importer XXE / path-traversal / amplification protections
+- `BiometricPrompt` app lock, full-screen lock dialog, cross-window `FLAG_SECURE` synchronization, and memory wiping of sensitive credentials
+- SFTP path-traversal defenses, SOCKS5 loopback/IPv6 wildcard enforcement, Mosh 64-bit sliding anti-replay window, highlight regex ReDoS step bounds, Bracketed Paste / OSC title control-sequence sanitization, and XML importer XXE protections
 
 ## Reporting a Vulnerability
 

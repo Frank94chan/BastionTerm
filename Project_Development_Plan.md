@@ -4,7 +4,7 @@
 > **核心规范**：Java 25 | Gradle 9.9.2 | Android 16+ (API Level 36+) | Material 3 (Compose) | Clean Architecture + Hilt 2.60.1 UDF  
 > **版本准则**：“提交即定型，构建即印鉴” (Commit Before Build)  
 > **开源协议**：GNU GPL v3.0  
-> **最后修订**：2026 年 11 月
+> **最后修订**：2026 年 12 月
 
 ---
 
@@ -115,7 +115,7 @@ graph TD
 4. **`:core:designsystem` (设计系统、字体仓库、大屏断点与 HUD 组件)**：提供 Material 3 基础色盘与扩展语义色、`TerminalColorSchemes`、SAF 共享字体引擎、`BiometricPromptGateway` 契约、三态主题/Material You/AMOLED、WCAG 2.1 AA 对比度护栏、`WindowLayoutMetrics` (`>= 840.dp` 断点) 与单行 `TerminalRttHudPill` / `TerminalTelemetryDetailDialog`。
 5. **`:core:database` (持久化层)**：Room 2.8.5 (Schema v1) 与 SQLCipher 4.20.0 Raw Key。内置 PBKDF2 在线 `PRAGMA rekey` 兼容迁移、Android Keystore 硬件主密钥保护与 `DatabaseRecoveryScreen` 交互式容灾恢复。
 6. **`:core:network` (全协议传输层)**：定义统一 `TerminalTransport` 抽象，集成基于 `mwiede/jsch` 的 SSH2 / SFTP / ProxyJump / PortForward 协议栈、纯 Kotlin Mosh SSP 引擎（`MoshOcbCipher` + `MoshProtoCodec` + UDP 漫游 + `MoshPredictionEngine`）、RFC Telnet/TLS、串口抽象适配器与沙盒 Local Shell。
-7. **`:core:terminal-emulator` (终端仿真引擎)**：有状态 UTF-8 增量解码与 `onDecodedText` 录像透传、`ViewportSnapshotState` 无堆分配视口镜像、CSI/OSC 内存上限防护（含 `38:2::R:G:B` 与完整 VT100 DECCKM/DECTCEM/Bracketed Paste/DSR/RI）、行池与行号版本号追踪。
+7. **`:core:terminal-emulator` (终端仿真引擎)**：有状态 UTF-8 复用解码与 `onDecodedText` 录像透传、紧凑原始数组 `TerminalLine` 行池、`ViewportSnapshotState` 无堆分配视口镜像、`ReentrantLock` 分片协作让锁、`writeAsciiSpanLocked` 与 `UnicodeWidth` ASCII 快路径、CSI/OSC 内存与控制字符上限防护（含 `38:2::R:G:B` 与完整 VT100 DECCKM/DECTCEM/Bracketed Paste/DSR/RI）。
 8. **`:core:security` (安全与密码学)**：Android Keystore 硬件隔离主密钥、Ed25519/ECDSA/RSA 真实 PBES2 (AES-256-CBC) 口令加密与全格式私钥解码 (`KeyGeneratorHelper`)、Argon2id 密钥派生、内存敏感凭据物理擦除及消费端 R8 规则。
 9. **`:feature:hosts` (资产与凭据业务 `@HiltViewModel`)**：主机管理、面包屑导航、端口转发持久化规则 Tab、批量属性编辑、统一凭据池（含生物识别密码/私钥查看门控）、网络设备登录脚本与宏调度。
 10. **`:feature:terminal` (终端交互业务 `@HiltViewModel`)**：顶栏多会话标签页、防误触二次确认拦截、ExtraKeys 黄金按键、长按划词拖拽手柄、全量富文本编辑器、`SftpFileManagerDialog` 与 `TerminalPortForwardSheet`。
@@ -137,12 +137,11 @@ graph TD
 - **SOCKS5 与 SFTP 断点续传校验**：支持本地/远程/动态端口转发与 SFTP 大文件 `RESUME` 前 `InputStream.skip(offset)` 偏移校验。
 
 ### 3.2 维度二：终端模拟器核心引擎与高吞吐渲染
-- **有状态 UTF-8 增量解码与录像透传 (`TerminalParser.kt`)**：内置 `CharsetDecoder` 与残余字节缓冲，`feed(String)` / `feed(ByteArray, Int)` 全路径 `@Synchronized`，并将解码文本直通 `onDecodedText` 消除 Asciinema 录像与屏幕解码分离的截断问题；支持现代冒号语法 `38:2::R:G:B` 与完整 DECCKM/DECTCEM/Bracketed Paste/DSR/RI/SU/SD/BEL 响应。
-- **`ViewportSnapshotState` 无堆分配视口与 `LruCache` 匹配缓存 (`TerminalBuffer.kt` / `TerminalView.kt`)**：
-  - `CircularLineBuffer` 结合 `TerminalLinePool` 行池化与行级 `version` 递增追踪；
-  - `onDraw` 零分配复用 `ViewportSnapshotState` 槽位与 512 行级 `LruCache` 正则高亮结果；
-  - 前景/背景/样式采用主题无关的 `TerminalColorEncoding` 语义编码，支持 6 套主题实时热切换渲染历史行，实测稳定流畅。
-- **多语言全功能输入法与触控人体工学**：默认解锁全语种/中文拼音输入法并发射 `commitText`/`finishComposingText`（配合状态栏 `[中/EN]` 快速切换与 ExtraKeys `Ctrl`/`Alt` 组合修饰），多标签页关闭按钮热区扩大至 `36.dp`。
+- **有状态 UTF-8 复用解码与分片协作锁 (`TerminalParser.kt` / `TerminalBuffer.kt`)**：内置可复用 `ByteBuffer`/`CharBuffer` 的 `CharsetDecoder` 增量解码与残余字节缓冲，并将 `onDecodedText` 直通录像；将粗粒度内置锁改造为支持 `hasQueuedLockWaiters()` 探测的 `ReentrantLock`，在 `State.NORMAL` 新增连续可打印 ASCII 批写入快路径（`writeAsciiSpanLocked`）与 `UnicodeWidth` ASCII 快路径，大流量每 2048 字符主动协同让锁让渡 UI VSync 取帧，且 `onBell`/`onResponse` 回调全面移出缓冲锁外。
+- **紧凑原始数组行存储与零分配视口 (`TerminalBuffer.kt` / `TerminalView.kt`)**：
+  - 将 `TerminalLine` 从传统 11 字段 `TerminalCell` 对象数组重构为 5 组扁平原始数组（`chars`/`surrogates`/`fgColors`/`bgColors`/`styleBits`），配合 `CircularLineBuffer` 与 `TerminalLinePool` 行池化复用，`reset()` 与 `snapshotViewport` 退化为 `Arrays.fill` / `System.arraycopy`，稳态大幅削减 ART GC 扫堆压力；
+  - `onDraw` 直接读取原始数组合并同行同色背景 `drawRect` 与 Run 合并文本绘制，并支持 512 行级 `LruCache`（带正则步数熔断防 ReDoS）以及基于行有序游标的 `O(log N)` 搜索高亮；后台搜索基于 `snapshotNonBlankSearchLines()` 在 `Dispatchers.Default` 异步执行且不抢夺用户视口滚动。
+- **Termux 同款无联想输入法与 Gboard 兼容**：默认 `EN` 模式使用 `InputType.TYPE_NULL` + `IME_FLAG_FORCE_ASCII` 消除英文联想与候选缓冲，同时兼容 Gboard 工具栏 `📋` 粘贴、`performContextMenuAction`/`commitContent` 与多行 Bracketed Paste 安全包装；底栏左侧 `KEYBOARD` 按钮合并单击显隐与长按 `EN / 中/EN` 模式切换，多标签页关闭按钮热区扩大至 `36.dp`。
 
 ### 3.3 维度三：Android 系统特性与进程级后台保活
 - **进程级 `BastionTermApplication` 托管与 `specialUse` 前台服务**：会话管理器由 `Application` 单例持久化托管并在独立进程周期内维持状态回调；Android 16 环境下使用 `specialUse` 前台服务 + `WakeLock`/`WifiLock` 双锁保活。
@@ -206,6 +205,10 @@ graph TD
 > 1. **纯 Kotlin Mosh SSP 引擎与网络漫游**：SSH 安全引导启动 `mosh-server new`，BouncyCastle `OCBBlockCipher` 实现 AES-128-OCB3 加解密，零代码生成依赖 Protobuf2 + 2MB 解压上限防御，`DatagramChannel` 支持 Wi-Fi ↔ 5G 切换自动重绑定，并在 `TerminalView` 中提供轻量预测回显渲染。
 > 2. **USB OTG 串口 / Telnet (含 TLS) / 本地沙盒 Shell**：集成 `usb-serial-for-android:3.12.0` 与 Room 持久化扩展字段，支持设备扫描、VID/PID/SN 绑定与 Android 16 显式权限交互；支持 RFC IAC/NAWS/TTYPE Telnet 及可选 TLS（轻量警告横幅不阻塞接入）与 `/system/bin/sh -i` 沙盒 Shell；非 SSH2 会话自动收起/禁用 SFTP 与端口转发入口。
 > 3. **平板大屏折叠双栏工作台 & TopAppBar RTT HUD**：基于 `WindowLayoutMetrics` (`>= 840.dp`) 实现可折叠 340dp 主机资产栏 + 终端工作区，并在 TopAppBar 嵌入严格遵守单行铁律的 `TerminalRttHudPill` 实时状态胶囊与诊断详情窗。
+
+> **v0.1.2 专项安全加固与交互性能升级**：
+> - **P0–P3 全链路安全审计整改**：锁屏提升为不可取消独立全屏 `Dialog` 并借助 `WindowInspector` 全应用窗口强制同步 `FLAG_SECURE`；SAF 抑锁窗口改用 `MonotonicClock` 30s 有界计时；主机编辑/全局设置生物识别开关强制鉴权；SFTP 路径遍历校验拦截 `..` 与控制字符；SOCKS5 阻断 IPv4/IPv6 通配符绑定并限流并发数；SQLCipher 原始密钥与 SSH 私钥口令消除多余中间 `String` 分配并即时物理擦除；Mosh 实装 64 位抗重放滑窗；高亮正则加装步数熔断防 ReDoS；修复 Bracketed Paste / OSC 0/2 控制序列与 Bidi 字符注入，定时清理 24h 过期临时导出缓存，仅保留私钥复制 `EXTRA_IS_SENSITIVE`。
+> - **终端输入体验与缓冲区性能重构**：分离搜索主动跳转与后台输出重算并锚定匹配索引、打通搜索栏与终端双向 IME 焦点切换；默认 `EN` 模式切换为 Termux 同款 `TYPE_NULL` 并补全 Gboard 剪贴板粘贴分发；`ExtraKeysBar` 左侧键盘键合并 `EN / 中/EN` 长按切换；重构 `TerminalLine` 扁平原始数组存储与 `ReentrantLock` 分片让锁、ASCII 批写与 `onDraw` 背景合批绘制。
 
 ### Phase 5+ 远期展望
 1. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。

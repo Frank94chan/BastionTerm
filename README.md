@@ -31,8 +31,9 @@
 ### 2. 终端模拟器核心引擎与高吞吐渲染 (`:core:terminal-emulator` & `:feature:terminal`)
 - **有状态 UTF-8 增量解码**：内置带残余字节缓冲的 `CharsetDecoder` 状态机，彻底攻克 4096B 网络分包边界处 3~4 字节汉字与 Emoji 截断为乱码（`U+FFFD`）的行业历史痛点。
 - **内存溢出硬上限防御**：针对恶意未闭合 CSI / OSC 转义序列或 `cat` 二进制流，设置硬性安全上限（CSI $\le 256$ 字节，OSC $\le 4096$ 字节），超限自动熔断丢弃，杜绝 OOM 崩溃。
-- **CircularLineBuffer 环形行缓冲与数组复用**：改造为固定容量头尾指针环形行缓冲（`CircularLineBuffer`），并在滚屏淘汰历史行时复用被废弃行的单元格数组（`TerminalCell[]`），彻底杜绝单会话产生 60~80 万垃圾对象引发的剧烈 GC 卡顿。
-- **Run 批量合并绘制优化**：自定义硬件加速 `TerminalView`，重构连续相同前景色、背景色、字形样式的字符渲染链路，将离散的单字符绘制合并为连续 Run 批量绘制，实测 `cat` 大文件吞吐帧率稳定在 58~60 FPS。
+- **扁平原始数组行缓冲与零对象快照 (`TerminalBuffer`)**：摒弃传统的 60 万+ `TerminalCell` 堆对象模型，在 `TerminalLine` 内部采用 5 组紧凑原始类型数组（`CharArray`/`IntArray` 位域编码宽字符与 SGR 样式），配合 `CircularLineBuffer` 环形复用池、`Arrays.fill` / `System.arraycopy` 块拷贝与轻量 `snapshotNonBlankSearchLines()`，大幅降低 ART GC 扫描压力。
+- **分片协作锁与 ASCII 批写加速 (`TerminalParser`)**：采用可检测渲染等待线程的 `ReentrantLock` 协作锁，在连续大块吞吐时每 2048 字符按需让锁让渡 UI VSync 取帧，并将响铃/DSR 网络回写移出锁外；内置 UTF-8 复用解码缓冲、`UnicodeWidth` ASCII 快路径、连续 ASCII 整段批写入（`writeAsciiSpanLocked`）与 16KB IO 读缓冲。
+- **Run 批量合并绘制与高帧搜索渲染 (`TerminalView`)**：硬件加速绘制链路支持同行连续前/背景色及文本样式 Run 合批绘制、按行二分游标高亮搜索匹配（零逐格全表扫描）与后台协同防抖搜词；搜索定位与命令行输入解耦，后台输出静默重算计数与高亮而不抢夺当前视口滚动位置。
 - **高精度长按划词选择与双向拖拽手柄 (`TerminalSelectionToolbar`)**：
   - 长按终端字符触发触觉震动反馈，自动识别单词边界并进入高亮划选模式；
   - 双向图针拖拽手柄（Start/End Handles），支持精准划选任意字符与多行输出；
@@ -53,10 +54,13 @@
   - **运行时状态抽屉**：终端顶栏与上下文菜单内置实时隧道控制抽屉，支持随手创建临时隧道、`bindPort = 0` 随机可用端口精确回显、手动启停与活跃数微标追踪。
 
 ### 3. 军工级安全底座、生物识别锁与容灾保护 (`:core:database` & `:core:security` & `:app`)
-- **BiometricPrompt 生物识别隐私锁与敏感凭据门控 (`AppLockOverlay`)**：
+- **BiometricPrompt 生物识别隐私锁与全窗口防截屏门控 (`AppLockOverlay` + `SecurityUiHelpers`)**：
   - 基于 `FragmentActivity` 与系统 `BiometricPrompt`（支持 `BIOMETRIC_STRONG` 强生物识别与 `DEVICE_CREDENTIAL` 锁屏凭据兜底），覆盖冷启动与 `ProcessLifecycleOwner` 后台超时锁屏；
-  - 锁屏状态下启用纯色隐私遮罩与 `FLAG_SECURE` 截屏/多任务预览防泄密保护，并支持 SAF 文件选择器触发期间的短暂抑锁；
-  - 支持开启 `biometricProtectSecrets` 选项，对查看/复制明文密码、查看明文私钥及导出 `.btvault` 加密保险箱进行生物识别二次校验。
+  - 锁屏界面托管于不可取消全屏 `Dialog`，并结合 `WindowInspector.getGlobalWindowViews()` 与 `ApplySecureDialogWindowPolicy` 将 `FLAG_SECURE` 同步至全部弹窗/BottomSheet 窗口；SAF 抑锁豁免采用单调时钟有界时间窗（30s 上限），杜绝无界绕过；
+  - 支持开启 `biometricProtectSecrets` 选项，对查看/复制明文密码、查看明文私钥、导出 `.btvault` 加密保险箱以及关闭生物识别开关均强制执行二次验证。
+- **协议、粘贴、ReDoS 与剪贴板纵深防御**：
+  - 修复 SFTP 上传文件名/`mkdir`/`rename` 路径遍历（拦截 `..`、`/`、`\` 与控制字符），收敛 SOCKS5 监听对 IPv4/IPv6 通配符的绑定限制并实施并发客户端限流；
+  - 实装 Mosh 下行 64 位抗重放滑动窗口、Bracketed Paste 控制序列逃逸清洗、OSC 0/2 标题双向/控制字符清洗、高亮正则步数熔断防 ReDoS，以及仅对私钥复制附加 `ClipDescription.EXTRA_IS_SENSITIVE`（日常终端复制保持明文可用）。
 - **SQLCipher 256 位全库加密 (统一 Raw Key 规格)**：全量持久化数据采用 SQLCipher 4.20.0 Raw Key (`"x'<64hex>'"`) 进行 AES-256 全库加密存储，兼容旧版 32B PBKDF2 数据库在线 `PRAGMA rekey` 无损升级；数据库主口令由 Android Keystore 硬件级 TEE/StrongBox AES-GCM 保护，异常时严格拒绝降级明文或覆盖密钥。
 - **异步初始化与交互式容灾恢复 (`DatabaseRecoveryScreen`)**：
   - 在 `Dispatchers.IO` 异步解封加密数据库，杜绝主线程阻塞；
@@ -83,7 +87,7 @@
   - 适配主流 OEM（小米 HyperOS、OPPO ColorOS、vivo OriginOS、华为 HarmonyOS）后台自启动与电池白名单引导。
 - **系统低内存杀进程（LMKD）密文快照恢复**：
   - `BastionTermApplication` 进程级托管会话与 Keystore AES-256-GCM 异步加密的终端历史尾行快照（`session_recovery_snapshot.enc`）；冷启动在非活跃只读态恢复离线历史标签页并提供分隔横幅与“一键重连全部/清理快照”操作条，绝不擅自静默外连。
-- **全语种多语言输入法 & SAF 共享字体仓库**：默认支持系统多语言/中文拼音输入法并内置 `[中/EN]` 快捷切换与 Ctrl/Alt 软键盘组合键修饰；`TerminalFontRepository` 供主机配置与终端视图全局复用，支持 SAF 安全校验导入 `.ttf/.otf` 自定义编程字体。
+- **Termux 同款无联想纯英文终端键盘 + 合并切换按键**：默认 `EN` 模式参考 Termux 使用 `InputType.TYPE_NULL` + `IME_FLAG_FORCE_ASCII`，彻底消除 Gboard 英文词语联想与候选词缓冲并支持 Gboard 工具栏 `📋` 粘贴与 `performContextMenuAction`/`commitContent`；底栏左侧键盘按钮支持**单击唤起/收起软键盘、长按切换 `EN` / `中/EN` 拼音输入**；`TerminalFontRepository` 供主机配置与终端视图全局复用，支持 SAF 安全校验导入 `.ttf/.otf` 自定义编程字体。
 - **UI 防变形铁律 (AGENTS.md 第 7.1 节)**：
   - 所有微标（Badge/Chip/Tag）必须显式声明 `maxLines = 1` 与 `softWrap = false`，杜绝汉字折行撑高容器导致的布局走样；同行左侧长文本强制声明权重与省略。
 - **UX 防误触断开铁律 (AGENTS.md 第 7.2 节)**：
@@ -126,9 +130,9 @@ BastionTerm (13 Modules, Clean Architecture + Hilt 2.60.1)
 │   ├── KeyGeneratorHelper.kt    # Ed25519/ECDSA/RSA PBES2 加密生成与全格式解析
 │   └── SecureVaultPacker.kt     # Argon2id + AES-GCM/ChaCha20-Poly1305 .btvault 容器
 ├── core:terminal-emulator/      # 终端仿真核心引擎
-│   ├── TerminalParser.kt        # 有状态 UTF-8 增量解码与转义序列状态机
-│   ├── TerminalBuffer.kt        # CircularLineBuffer 环形数组与行复用
-│   └── UnicodeWidth.kt          # 全半角东亚字符等宽测距
+│   ├── TerminalParser.kt        # 有状态 UTF-8 复用解码、分片让锁与 ASCII 批写快路径
+│   ├── TerminalBuffer.kt        # 紧凑原始数组 TerminalLine 环形缓冲与 ReentrantLock 快照
+│   └── UnicodeWidth.kt          # ASCII 快路径与全半角东亚字符等宽测距
 ├── feature:hosts/               # @HiltViewModel UDF 资产、端口转发规则 Tab、凭据中心与高亮配置
 ├── feature:terminal/            # @HiltViewModel UDF 终端视口、SFTP 文件管理器与端口转发抽屉
 └── feature:sync-share/          # 兼容 XML 会话导入与 .btvault E2EE 加密保险箱
