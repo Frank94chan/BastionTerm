@@ -5,6 +5,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -25,18 +26,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.WrapText
@@ -44,6 +42,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -51,10 +50,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -64,128 +67,245 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import java.io.File
 import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
 import io.github.frank94chan.bastionterm.core.designsystem.security.copySensitiveTextToClipboard
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
+import io.github.frank94chan.bastionterm.core.terminal.TerminalBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+internal data class BufferEditorMatch(
+    val lineIndex: Int,
+    val rangeInLine: IntRange
+)
+
+private class EditorRegexWorkLimitException : RuntimeException()
+
+private class EditorBoundedCharSequence(
+    private val delegate: CharSequence,
+    private val maxReads: Int
+) : CharSequence {
+    private var reads = 0
+    override val length: Int get() = delegate.length
+    override fun get(index: Int): Char {
+        if (++reads > maxReads) throw EditorRegexWorkLimitException()
+        return delegate[index]
+    }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        EditorBoundedCharSequence(delegate.subSequence(startIndex, endIndex), maxReads - reads)
+    override fun toString(): String = delegate.toString()
+}
+
+private const val MAX_EDITOR_SEARCH_QUERY_LENGTH = 512
+private const val MAX_EDITOR_SEARCH_LINE_CHARS = 4096
+private const val MAX_EDITOR_REGEX_READS_PER_LINE = 40_000
+private const val MAX_EDITOR_MATCH_COUNT = 5000
+
+internal fun searchLogicalLines(
+    lines: List<String>,
+    query: String,
+    isRegex: Boolean,
+    caseSensitive: Boolean
+): Pair<List<BufferEditorMatch>, Boolean> {
+    if (query.isEmpty() || lines.isEmpty()) return Pair(emptyList(), false)
+    val safeQuery = if (query.length > MAX_EDITOR_SEARCH_QUERY_LENGTH) {
+        query.substring(0, MAX_EDITOR_SEARCH_QUERY_LENGTH)
+    } else {
+        query
+    }
+    val flags = if (caseSensitive) {
+        0
+    } else {
+        java.util.regex.Pattern.CASE_INSENSITIVE or java.util.regex.Pattern.UNICODE_CASE
+    }
+    val pattern = try {
+        val patternStr = if (isRegex) safeQuery else java.util.regex.Pattern.quote(safeQuery)
+        java.util.regex.Pattern.compile(patternStr, flags)
+    } catch (_: java.util.regex.PatternSyntaxException) {
+        return Pair(emptyList(), true)
+    }
+
+    val matches = ArrayList<BufferEditorMatch>()
+    for (lineIdx in lines.indices) {
+        val rawLine = lines[lineIdx]
+        if (rawLine.isEmpty()) continue
+        val scanSlice = if (rawLine.length > MAX_EDITOR_SEARCH_LINE_CHARS) {
+            rawLine.substring(0, MAX_EDITOR_SEARCH_LINE_CHARS)
+        } else {
+            rawLine
+        }
+        try {
+            val matcher = pattern.matcher(EditorBoundedCharSequence(scanSlice, MAX_EDITOR_REGEX_READS_PER_LINE))
+            while (matcher.find()) {
+                val s = matcher.start()
+                val e = matcher.end()
+                if (e > s) {
+                    matches.add(BufferEditorMatch(lineIndex = lineIdx, rangeInLine = s until e))
+                    if (matches.size >= MAX_EDITOR_MATCH_COUNT) {
+                        return Pair(matches, false)
+                    }
+                } else {
+                    break
+                }
+            }
+        } catch (_: EditorRegexWorkLimitException) {
+            // Skip backtracking-heavy line cleanly without crashing search
+        }
+    }
+    return Pair(matches, false)
+}
+
+internal fun normalizeSelectedLineRange(
+    anchorStart: Int?,
+    anchorEnd: Int?,
+    lineCount: Int
+): IntRange? {
+    if (anchorStart == null || lineCount <= 0) return null
+    val s = anchorStart.coerceIn(0, lineCount - 1)
+    val e = (anchorEnd ?: anchorStart).coerceIn(0, lineCount - 1)
+    return minOf(s, e)..maxOf(s, e)
+}
 
 /**
- * 全量终端缓冲区文本提取与全屏富文本编辑器
- * 严格执行防御式布局设计：
- * 1. 顶栏标题与统计标签强制单行 + 自动省略 (TextOverflow.Ellipsis)，绝不发生换行错位
- * 2. 密集操作项收纳至下拉菜单，确保任何屏幕尺寸下顶栏美观整洁
- * 3. 原生触摸选词光标、拖拽手柄、放大镜微调与系统级选择菜单
- * 4. 关键字 / 正则动态搜索与高亮
- * 5. 行号显示开关、软折行切换、字数行数实时统计
- * 6. 一键导出为 .txt 文件分享、回填发送至当前终端
+ * 虚拟化全量终端缓冲区提取与审阅编辑器：
+ * 1. 打开时在 Dispatchers.Default 后台异步直出逻辑行列表，避免 Composition 主线程卡顿；
+ * 2. 使用 LazyColumn 逐行虚拟化渲染并将行号 Gutter 与该行文本同 Row 绑定，彻底消除软折行高度错位与 5,036 行截断；
+ * 3. 默认滚动定位至底部最新输出，支持万行 120Hz 流畅滚动与双指捏合缩放字号；
+ * 4. 支持后台异步关键词/正则高亮定位、屏幕内原生划选复制、点击起止行范围选取与草稿编辑发送至终端。
  */
 @Composable
 fun TerminalBufferEditorDialog(
-    initialText: String,
+    buffer: TerminalBuffer,
     sessionTitle: String,
     onPasteToTerminal: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val systemClipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    val coroutineScope = rememberCoroutineScope()
 
-    var editorTextValue by remember { mutableStateOf(TextFieldValue(initialText)) }
+    var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var totalCharCount by remember { mutableIntStateOf(0) }
+    var maxApproxColUnits by remember { mutableIntStateOf(80) }
+    var isLoadingLines by remember { mutableStateOf(true) }
+
     var editorFontSizeSp by remember { mutableFloatStateOf(12.5f) }
     var showLineNumbers by remember { mutableStateOf(true) }
     var isWordWrap by remember { mutableStateOf(true) }
     var showSearchBar by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
+    // 起止行区间选中状态
+    var selectionAnchorStart by remember { mutableStateOf<Int?>(null) }
+    var selectionAnchorEnd by remember { mutableStateOf<Int?>(null) }
+
+    // 草稿微调发送弹窗状态
+    var showDraftEditDialog by remember { mutableStateOf(false) }
+    var draftEditText by remember { mutableStateOf("") }
+
     // 搜索状态
     var searchQuery by remember { mutableStateOf("") }
     var isRegexSearch by remember { mutableStateOf(false) }
     var isCaseSensitive by remember { mutableStateOf(false) }
+    var searchMatches by remember { mutableStateOf<List<BufferEditorMatch>>(emptyList()) }
+    var isRegexInvalid by remember { mutableStateOf(false) }
     var currentMatchIndex by remember { mutableIntStateOf(0) }
 
-    val rawText = editorTextValue.text
-    val lineCount = remember(rawText) { rawText.lines().size }
-    val charCount = remember(rawText) { rawText.length }
+    val listState = rememberLazyListState()
+    val horizontalScrollState = rememberScrollState()
 
-    val searchResult = remember(rawText, searchQuery, isRegexSearch, isCaseSensitive) {
-        if (searchQuery.isEmpty()) {
-            Pair(emptyList<IntRange>(), false)
-        } else {
-            try {
-                val flags = if (isCaseSensitive) 0 else java.util.regex.Pattern.CASE_INSENSITIVE or java.util.regex.Pattern.UNICODE_CASE
-                val patternStr = if (isRegexSearch) searchQuery else java.util.regex.Pattern.quote(searchQuery)
-                val matcher = java.util.regex.Pattern.compile(patternStr, flags).matcher(rawText)
-                val ranges = mutableListOf<IntRange>()
-                while (matcher.find()) {
-                    if (matcher.end() > matcher.start()) {
-                        ranges.add(matcher.start() until matcher.end())
-                    }
-                    if (ranges.size >= 5000) break
+    // 异步后台提取全量逻辑行并默认跳至底部最新输出
+    LaunchedEffect(buffer) {
+        isLoadingLines = true
+        val snapshot = withContext(Dispatchers.Default) {
+            val extracted = buffer.getLogicalLinesSnapshot(trimTrailingBlankLines = true)
+            var chars = (extracted.size - 1).coerceAtLeast(0)
+            var maxCols = 80
+            for (line in extracted) {
+                chars += line.length
+                var lineCols = 0
+                for (ch in line) {
+                    lineCols += if (ch.code > 0x2E7F) 2 else 1
                 }
-                Pair(ranges, false)
-            } catch (_: java.util.regex.PatternSyntaxException) {
-                Pair(emptyList<IntRange>(), true)
+                if (lineCols > maxCols) maxCols = lineCols
             }
+            Triple(extracted, chars, maxCols)
+        }
+        lines = snapshot.first
+        totalCharCount = snapshot.second
+        maxApproxColUnits = snapshot.third
+        isLoadingLines = false
+        if (snapshot.first.isNotEmpty()) {
+            listState.scrollToItem(snapshot.first.lastIndex)
         }
     }
-    val searchMatches = searchResult.first
-    val isRegexInvalid = searchResult.second
+
+    // 后台线程执行关键词/正则扫描
+    LaunchedEffect(lines, searchQuery, isRegexSearch, isCaseSensitive) {
+        if (searchQuery.isEmpty() || lines.isEmpty()) {
+            searchMatches = emptyList()
+            isRegexInvalid = false
+            currentMatchIndex = 0
+            return@LaunchedEffect
+        }
+        delay(120)
+        val (found, invalid) = withContext(Dispatchers.Default) {
+            searchLogicalLines(lines, searchQuery, isRegexSearch, isCaseSensitive)
+        }
+        searchMatches = found
+        isRegexInvalid = invalid
+        currentMatchIndex = if (found.isEmpty()) 0 else (found.size - 1)
+        if (found.isNotEmpty()) {
+            listState.scrollToItem(found.last().lineIndex)
+        }
+    }
+
     val safeMatchIndex = if (searchMatches.isEmpty()) -1 else currentMatchIndex.coerceIn(0, searchMatches.lastIndex)
-
-    val matchBgColor = MaterialTheme.colorScheme.tertiaryContainer
-    val matchFgColor = MaterialTheme.colorScheme.onTertiaryContainer
-    val activeMatchBgColor = MaterialTheme.colorScheme.primary
-    val activeMatchFgColor = MaterialTheme.colorScheme.onPrimary
-
-    val searchVisualTransformation = remember(searchMatches, safeMatchIndex, matchBgColor, matchFgColor, activeMatchBgColor, activeMatchFgColor) {
-        VisualTransformation { text ->
-            if (searchMatches.isEmpty()) {
-                TransformedText(text, OffsetMapping.Identity)
-            } else {
-                val builder = AnnotatedString.Builder(text)
-                searchMatches.forEachIndexed { idx, range ->
-                    val start = range.first.coerceIn(0, text.length)
-                    val end = (range.last + 1).coerceIn(start, text.length)
-                    if (end > start) {
-                        val isCurrent = idx == safeMatchIndex
-                        builder.addStyle(
-                            style = SpanStyle(
-                                background = if (isCurrent) activeMatchBgColor else matchBgColor,
-                                color = if (isCurrent) activeMatchFgColor else matchFgColor
-                            ),
-                            start = start,
-                            end = end
-                        )
-                    }
-                }
-                TransformedText(builder.toAnnotatedString(), OffsetMapping.Identity)
+    val matchesByLine = remember(searchMatches) {
+        if (searchMatches.isEmpty()) {
+            emptyMap()
+        } else {
+            val grouped = HashMap<Int, MutableList<Pair<Int, IntRange>>>()
+            searchMatches.forEachIndexed { idx, match ->
+                grouped.getOrPut(match.lineIndex) { ArrayList(2) }
+                    .add(idx to match.rangeInLine)
             }
+            grouped
         }
     }
 
@@ -193,11 +313,29 @@ fun TerminalBufferEditorDialog(
         if (searchMatches.isEmpty()) return
         val wrapped = ((index % searchMatches.size) + searchMatches.size) % searchMatches.size
         currentMatchIndex = wrapped
-        val target = searchMatches[wrapped]
-        editorTextValue = editorTextValue.copy(
-            selection = TextRange(target.first, target.last + 1)
-        )
+        val targetLine = searchMatches[wrapped].lineIndex
+        coroutineScope.launch {
+            listState.animateScrollToItem(targetLine)
+        }
     }
+
+    val selectedRange = remember(selectionAnchorStart, selectionAnchorEnd, lines.size) {
+        normalizeSelectedLineRange(selectionAnchorStart, selectionAnchorEnd, lines.size)
+    }
+
+    fun collectSelectedOrAllText(): String {
+        val range = selectedRange
+        return if (range != null) {
+            lines.subList(range.first, range.last + 1).joinToString("\n")
+        } else {
+            lines.joinToString("\n")
+        }
+    }
+
+    val matchBgColor = MaterialTheme.colorScheme.tertiaryContainer
+    val matchFgColor = MaterialTheme.colorScheme.onTertiaryContainer
+    val activeMatchBgColor = MaterialTheme.colorScheme.primary
+    val activeMatchFgColor = MaterialTheme.colorScheme.onPrimary
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -223,14 +361,12 @@ fun TerminalBufferEditorDialog(
                             .fillMaxWidth()
                             .statusBarsPadding()
                     ) {
-                        // 顶栏主操作行
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 返回按钮
                             IconButton(
                                 onClick = onDismiss,
                                 modifier = Modifier.size(38.dp)
@@ -242,7 +378,6 @@ fun TerminalBufferEditorDialog(
                                 )
                             }
 
-                            // 标题与会话信息 (强制单行、永不错位)
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -285,7 +420,7 @@ fun TerminalBufferEditorDialog(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "• $lineCount 行 / $charCount 字",
+                                        text = "• ${lines.size} 行 / $totalCharCount 字",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 11.sp,
                                         maxLines = 1,
@@ -294,7 +429,6 @@ fun TerminalBufferEditorDialog(
                                 }
                             }
 
-                            // 搜索切换按钮
                             IconButton(
                                 onClick = { showSearchBar = !showSearchBar },
                                 modifier = Modifier.size(36.dp)
@@ -307,17 +441,18 @@ fun TerminalBufferEditorDialog(
                                 )
                             }
 
-                            // 一键复制全部
                             IconButton(
                                 onClick = {
+                                    val allText = lines.joinToString("\n")
                                     copySensitiveTextToClipboard(
                                         context = context,
                                         label = "terminal_buffer",
-                                        text = editorTextValue.text,
+                                        text = allText,
                                         isSensitive = false
                                     )
-                                    Toast.makeText(context, "已复制全部文本 (${charCount} 字符)", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已复制全部文本 ($totalCharCount 字符)", Toast.LENGTH_SHORT).show()
                                 },
+                                enabled = lines.isNotEmpty(),
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
@@ -328,7 +463,6 @@ fun TerminalBufferEditorDialog(
                                 )
                             }
 
-                            // 更多设置下拉菜单 (行号、自动换行、导出分享)
                             Box {
                                 IconButton(
                                     onClick = { showMoreMenu = true },
@@ -400,6 +534,30 @@ fun TerminalBufferEditorDialog(
                                     )
 
                                     DropdownMenuItem(
+                                        text = { Text("跳至顶部 (第 1 行)", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.VerticalAlignTop, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        enabled = lines.isNotEmpty(),
+                                        onClick = {
+                                            showMoreMenu = false
+                                            coroutineScope.launch { listState.scrollToItem(0) }
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = { Text("跳至底部 (最新输出)", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.VerticalAlignBottom, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        enabled = lines.isNotEmpty(),
+                                        onClick = {
+                                            showMoreMenu = false
+                                            coroutineScope.launch { listState.scrollToItem(lines.lastIndex.coerceAtLeast(0)) }
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
                                         text = {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -458,9 +616,10 @@ fun TerminalBufferEditorDialog(
                                         leadingIcon = {
                                             Icon(Icons.Default.Share, contentDescription = null, tint = LocalSshColors.current.warning)
                                         },
+                                        enabled = lines.isNotEmpty(),
                                         onClick = {
                                             showMoreMenu = false
-                                            shareBufferAsTextFile(context, sessionTitle, editorTextValue.text)
+                                            shareBufferAsTextFile(context, sessionTitle, lines.joinToString("\n"))
                                         }
                                     )
                                 }
@@ -522,8 +681,10 @@ fun TerminalBufferEditorDialog(
                                                 keyboardOptions = KeyboardOptions(
                                                     keyboardType = KeyboardType.Ascii,
                                                     capitalization = KeyboardCapitalization.None,
-                                                    autoCorrectEnabled = false
+                                                    autoCorrectEnabled = false,
+                                                    imeAction = ImeAction.Search
                                                 ),
+                                                keyboardActions = KeyboardActions(onSearch = { jumpToMatch(safeMatchIndex + 1) }),
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -549,7 +710,7 @@ fun TerminalBufferEditorDialog(
                                 FilterChip(
                                     selected = isRegexSearch,
                                     onClick = { isRegexSearch = !isRegexSearch },
-                                    label = { Text(".*", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                    label = { Text(".*", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
@@ -564,7 +725,7 @@ fun TerminalBufferEditorDialog(
                                 FilterChip(
                                     selected = isCaseSensitive,
                                     onClick = { isCaseSensitive = !isCaseSensitive },
-                                    label = { Text("Aa", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                    label = { Text("Aa", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
@@ -628,92 +789,123 @@ fun TerminalBufferEditorDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val selection = editorTextValue.selection
-                        val selectedLength = kotlin.math.abs(selection.end - selection.start)
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (selectedLength > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
+                            if (selectedRange != null) {
+                                val selectedLineCount = selectedRange.last - selectedRange.first + 1
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.clickable {
+                                        selectionAnchorStart = null
+                                        selectionAnchorEnd = null
+                                    }
                                 ) {
-                                    Text("已选 $selectedLength 字符", fontSize = 11.5.sp, color = LocalSshColors.current.success, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "已选 $selectedLineCount 行 (L${selectedRange.first + 1}-L${selectedRange.last + 1}) ×",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
                                 }
                             } else {
-                                Text("长按或拖拽光标选取文本", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "点击行号选区 · 长按拖选文本",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (selectedLength > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (selectedRange != null) {
                                 OutlinedButton(
                                     onClick = {
-                                        val minIdx = kotlin.math.min(selection.start, selection.end)
-                                        val maxIdx = kotlin.math.max(selection.start, selection.end)
-                                        val selected = editorTextValue.text.substring(minIdx, maxIdx)
+                                        val selected = collectSelectedOrAllText()
                                         copySensitiveTextToClipboard(
                                             context = context,
                                             label = "terminal_selection",
                                             text = selected,
                                             isSensitive = false
                                         )
-                                        Toast.makeText(context, "已复制所选内容", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "已复制所选行内容", Toast.LENGTH_SHORT).show()
                                     },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("复制", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    draftEditText = if (selectedRange != null) {
+                                        collectSelectedOrAllText()
+                                    } else {
+                                        lines.lastOrNull { it.isNotBlank() }.orEmpty()
+                                    }
+                                    showDraftEditDialog = true
+                                },
+                                enabled = lines.isNotEmpty(),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("编辑发送", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
+                            }
+
+                            if (selectedRange != null) {
+                                Button(
+                                    onClick = {
+                                        val toSend = collectSelectedOrAllText()
+                                        onPasteToTerminal(toSend)
+                                        Toast.makeText(context, "已发送所选至终端", Toast.LENGTH_SHORT).show()
+                                        onDismiss()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("复制所选", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("发送", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
-                            }
-
-                            Button(
-                                onClick = {
-                                    val toSend = if (selectedLength > 0) {
-                                        val minIdx = kotlin.math.min(selection.start, selection.end)
-                                        val maxIdx = kotlin.math.max(selection.start, selection.end)
-                                        editorTextValue.text.substring(minIdx, maxIdx)
-                                    } else {
-                                        editorTextValue.text
-                                    }
-                                    onPasteToTerminal(toSend)
-                                    Toast.makeText(context, "已发送至终端", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    if (selectedLength > 0) "发送所选至终端" else "发送全部至终端",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
                             }
                         }
                     }
                 }
             }
         ) { innerPadding ->
-            val verticalScroll = rememberScrollState()
-            val horizontalScroll = rememberScrollState()
-
             val editorLineHeight = (editorFontSizeSp * 1.45f).sp
+            val maxDigits = remember(lines.size) { lines.size.coerceAtLeast(1).toString().length }
+            val gutterWidth = remember(maxDigits, editorFontSizeSp) {
+                ((maxDigits * editorFontSizeSp * 0.65f) + 18f).dp.coerceAtLeast(38.dp)
+            }
+            val unwrappedMinWidthDp = remember(maxApproxColUnits, editorFontSizeSp) {
+                (maxApproxColUnits * editorFontSizeSp * 0.62f + 24f).dp
+            }
 
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -734,69 +926,210 @@ fun TerminalBufferEditorDialog(
                         }
                     }
             ) {
-                // 1. 行号侧栏 (Line Numbers Gutter)
-                if (showLineNumbers) {
-                    val lines = remember(editorTextValue.text) { editorTextValue.text.lines() }
-                    val maxDigits = remember(lines.size) { lines.size.toString().length }
-                    val gutterWidth = remember(maxDigits, editorFontSizeSp) {
-                        ((maxDigits * editorFontSizeSp * 0.65f) + 20f).dp.coerceAtLeast(38.dp)
+                when {
+                    isLoadingLines -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                            Text("正在提取终端缓冲区...", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    // 修复 LOW-03: 将数千个独立 Text 节点优化为单一换行多行 Text 渲染，彻底消除大缓冲区卡顿
-                    val lineNumbersText = remember(lines.size) {
-                        (1..lines.size).joinToString("\n")
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(gutterWidth)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .verticalScroll(verticalScroll)
-                            .padding(vertical = 12.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
+                    lines.isEmpty() -> {
                         Text(
-                            text = lineNumbersText,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = (editorFontSizeSp * 0.92f).sp,
-                            lineHeight = editorLineHeight,
-                            color = MaterialTheme.colorScheme.outline,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = 6.dp)
+                            text = "终端缓冲区暂无内容",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center)
                         )
                     }
-                }
+                    else -> {
+                        SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(vertical = 8.dp)
+                            ) {
+                                items(
+                                    count = lines.size,
+                                    key = { it }
+                                ) { idx ->
+                                    val lineText = lines[idx]
+                                    val isRowSelected = selectedRange != null && idx in selectedRange
+                                    val rowMatches = matchesByLine[idx]
+                                    val rowBg = if (isRowSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLowest
+                                    }
 
-                // 2. 原生富文本编辑与选取主区域 (Native Touch Text Editor Container)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(horizontal = 10.dp, vertical = 12.dp)
-                        .then(if (!isWordWrap) Modifier.horizontalScroll(horizontalScroll) else Modifier)
-                        .verticalScroll(verticalScroll)
-                ) {
-                    BasicTextField(
-                        value = editorTextValue,
-                        onValueChange = { editorTextValue = it },
-                        visualTransformation = searchVisualTransformation,
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = editorFontSizeSp.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            lineHeight = editorLineHeight
-                        ),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(rowBg),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        if (showLineNumbers) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(gutterWidth)
+                                                    .background(
+                                                        if (isRowSelected) {
+                                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                                        }
+                                                    )
+                                                    .clickable {
+                                                        when {
+                                                            selectionAnchorStart == null -> {
+                                                                selectionAnchorStart = idx
+                                                                selectionAnchorEnd = idx
+                                                            }
+                                                            selectionAnchorStart == idx && selectionAnchorEnd == idx -> {
+                                                                selectionAnchorStart = null
+                                                                selectionAnchorEnd = null
+                                                            }
+                                                            else -> {
+                                                                selectionAnchorEnd = idx
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                contentAlignment = Alignment.CenterEnd
+                                            ) {
+                                                Text(
+                                                    text = "${idx + 1}",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = (editorFontSizeSp * 0.90f).sp,
+                                                    lineHeight = editorLineHeight,
+                                                    color = if (isRowSelected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outline
+                                                    },
+                                                    textAlign = TextAlign.End,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+
+                                        val textDisplayModifier = if (isWordWrap) {
+                                            Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 8.dp, vertical = 1.dp)
+                                        } else {
+                                            Modifier
+                                                .weight(1f)
+                                                .horizontalScroll(horizontalScrollState)
+                                                .widthIn(min = unwrappedMinWidthDp)
+                                                .padding(horizontal = 8.dp, vertical = 1.dp)
+                                        }
+
+                                        if (rowMatches.isNullOrEmpty()) {
+                                            Text(
+                                                text = lineText,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = editorFontSizeSp.sp,
+                                                lineHeight = editorLineHeight,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                softWrap = isWordWrap,
+                                                modifier = textDisplayModifier
+                                            )
+                                        } else {
+                                            val annotated = buildAnnotatedString {
+                                                append(lineText)
+                                                for ((globalIdx, range) in rowMatches) {
+                                                    val s = range.first.coerceIn(0, lineText.length)
+                                                    val e = (range.last + 1).coerceIn(s, lineText.length)
+                                                    if (e > s) {
+                                                        val isActive = globalIdx == safeMatchIndex
+                                                        addStyle(
+                                                            style = SpanStyle(
+                                                                background = if (isActive) activeMatchBgColor else matchBgColor,
+                                                                color = if (isActive) activeMatchFgColor else matchFgColor
+                                                            ),
+                                                            start = s,
+                                                            end = e
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = annotated,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = editorFontSizeSp.sp,
+                                                lineHeight = editorLineHeight,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                softWrap = isWordWrap,
+                                                modifier = textDisplayModifier
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+        }
+
+        if (showDraftEditDialog) {
+            AlertDialog(
+                onDismissRequest = { showDraftEditDialog = false },
+                title = {
+                    ApplySecureDialogWindowPolicy()
+                    Text("编辑草稿并发送至终端", fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, softWrap = false)
+                },
+                text = {
+                    OutlinedTextField(
+                        value = draftEditText,
+                        onValueChange = { draftEditText = it },
+                        minLines = 3,
+                        maxLines = 10,
+                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val payload = draftEditText
+                            showDraftEditDialog = false
+                            if (payload.isNotEmpty()) {
+                                onPasteToTerminal(payload)
+                                Toast.makeText(context, "已发送至终端", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                        }
+                    ) {
+                        Text("发送至终端", maxLines = 1, softWrap = false)
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                copySensitiveTextToClipboard(
+                                    context = context,
+                                    label = "terminal_draft",
+                                    text = draftEditText,
+                                    isSensitive = false
+                                )
+                                Toast.makeText(context, "已复制草稿", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("复制", maxLines = 1, softWrap = false)
+                        }
+                        TextButton(onClick = { showDraftEditDialog = false }) {
+                            Text("取消", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            )
         }
     }
 }

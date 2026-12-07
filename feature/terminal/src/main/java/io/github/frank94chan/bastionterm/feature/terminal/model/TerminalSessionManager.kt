@@ -13,6 +13,7 @@ import io.github.frank94chan.bastionterm.core.model.Host
 import io.github.frank94chan.bastionterm.core.model.Identity
 import io.github.frank94chan.bastionterm.core.model.KeyPair
 import io.github.frank94chan.bastionterm.core.model.PortForwardRule
+import io.github.frank94chan.bastionterm.core.model.TerminalScrollbackDefaults
 import io.github.frank94chan.bastionterm.core.model.SerialConfig
 import io.github.frank94chan.bastionterm.core.model.TerminalTransportTelemetry
 import io.github.frank94chan.bastionterm.core.model.UsbSerialDeviceDescriptor
@@ -258,11 +259,18 @@ class TerminalSessionManager(
      * Opens one or more terminal sessions in order, focuses the first created session,
      * and initiates all underlying transport connections concurrently.
      */
+    private fun configuredMaxScrollbackLines(): Int {
+        val raw = appSettingsProvider?.invoke()?.terminalMaxScrollbackLines
+            ?: TerminalScrollbackDefaults.DEFAULT_LINES
+        return TerminalScrollbackDefaults.sanitize(raw)
+    }
+
     fun openSessions(
         specs: List<SessionOpenSpec>,
         onSessionOutput: ((TerminalSession) -> Unit)? = null
     ): List<TerminalSession> {
         if (specs.isEmpty()) return emptyList()
+        val scrollbackLimit = configuredMaxScrollbackLines()
         val created = specs.map { spec ->
             TerminalSession(
                 host = spec.host,
@@ -271,7 +279,8 @@ class TerminalSessionManager(
                 jumpHostConfig = spec.jumpHostConfig,
                 autoStartForwards = spec.autoStartForwards,
                 initialCols = spec.initialCols,
-                initialRows = spec.initialRows
+                initialRows = spec.initialRows,
+                maxScrollbackLines = scrollbackLimit
             )
         }
         sessions.addAll(created)
@@ -879,7 +888,8 @@ class TerminalSessionManager(
                 jumpHostConfig = jumpConfig,
                 autoStartForwards = autoForwards,
                 initialCols = defaultCols,
-                initialRows = defaultRows
+                initialRows = defaultRows,
+                maxScrollbackLines = configuredMaxScrollbackLines()
             ).apply {
                 isRestoredSnapshot = true
                 fontSizeSp = snap.fontSizeSp.coerceIn(8f, 32f)

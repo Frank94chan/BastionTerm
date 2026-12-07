@@ -60,12 +60,17 @@ class TerminalSession(
     val jumpHostConfig: JumpHostConfig? = null,
     val autoStartForwards: List<PortForwardRule> = emptyList(),
     initialCols: Int = 80,
-    initialRows: Int = 24
+    initialRows: Int = 24,
+    maxScrollbackLines: Int = 5000
 ) {
     var title by mutableStateOf(host.label)
     var customLabel by mutableStateOf<String?>(null)
 
-    val buffer = TerminalBuffer(columns = initialCols, rows = initialRows)
+    val buffer = TerminalBuffer(
+        columns = initialCols,
+        rows = initialRows,
+        maxScrollback = maxScrollbackLines
+    )
     val parser = TerminalParser(
         buffer = buffer,
         onDecodedText = { decoded -> recorder?.recordOutput(decoded) },

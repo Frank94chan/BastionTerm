@@ -942,8 +942,20 @@ class TerminalBuffer(
     }
 
     fun getAllText(trimTrailingBlankLines: Boolean = true): String = withBufferLock {
+        val logicalLines = getLogicalLinesSnapshotLocked(trimTrailingBlankLines)
+        logicalLines.joinToString("\n")
+    }
+
+    /**
+     * 单次持锁直出逻辑换行行列表（将 isWrapped=true 的物理折行拼接为同一逻辑行），
+     * 供全量缓冲区编辑器在后台线程瞬间加载与 LazyColumn 按行虚拟化渲染使用。
+     */
+    fun getLogicalLinesSnapshot(trimTrailingBlankLines: Boolean = true): List<String> = withBufferLock {
+        getLogicalLinesSnapshotLocked(trimTrailingBlankLines)
+    }
+
+    private fun getLogicalLinesSnapshotLocked(trimTrailingBlankLines: Boolean): List<String> {
         val total = scrollback.size + rows
-        val sb = StringBuilder()
         var lastNonEmpty = total - 1
         if (trimTrailingBlankLines) {
             while (lastNonEmpty >= 0) {
@@ -955,16 +967,31 @@ class TerminalBuffer(
             }
         }
         val limit = if (trimTrailingBlankLines) (lastNonEmpty + 1).coerceAtLeast(0) else total
+        if (limit <= 0) return emptyList()
+
+        val result = ArrayList<String>(limit)
+        val currentLogical = StringBuilder(columns)
         for (i in 0 until limit) {
-            sb.append(getLineTextLocked(i))
-            if (i < limit - 1) {
-                val line = getLineLocked(i)
-                if (line?.isWrapped != true) {
-                    sb.append("\n")
+            val line = getLineLocked(i)
+            val trimmedLen = line?.getTrimmedLength() ?: 0
+            if (line != null && trimmedLen > 0) {
+                val chars = line.chars
+                val surr = line.surrogates
+                for (col in 0 until trimmedLen) {
+                    if (line.getWidth(col) == 0) continue
+                    currentLogical.append(chars[col])
+                    val s = surr[col]
+                    if (s != '\u0000') {
+                        currentLogical.append(s)
+                    }
                 }
             }
+            if (line?.isWrapped != true || i == limit - 1) {
+                result.add(currentLogical.toString())
+                currentLogical.setLength(0)
+            }
         }
-        sb.toString()
+        return result
     }
 
     fun getSelectedText(startLine: Int, startCol: Int, endLine: Int, endCol: Int): String = withBufferLock {

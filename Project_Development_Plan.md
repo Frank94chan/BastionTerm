@@ -208,7 +208,7 @@ graph TD
 
 > **v0.1.2 专项安全加固与交互性能升级**：
 > - **P0–P3 全链路安全审计整改**：锁屏提升为不可取消独立全屏 `Dialog` 并借助 `WindowInspector` 全应用窗口强制同步 `FLAG_SECURE`；SAF 抑锁窗口改用 `MonotonicClock` 30s 有界计时；主机编辑/全局设置生物识别开关强制鉴权；SFTP 路径遍历校验拦截 `..` 与控制字符；SOCKS5 阻断 IPv4/IPv6 通配符绑定并限流并发数；SQLCipher 原始密钥与 SSH 私钥口令消除多余中间 `String` 分配并即时物理擦除；Mosh 实装 64 位抗重放滑窗；高亮正则加装步数熔断防 ReDoS；修复 Bracketed Paste / OSC 0/2 控制序列与 Bidi 字符注入，定时清理 24h 过期临时导出缓存，仅保留私钥复制 `EXTRA_IS_SENSITIVE`。
-> - **终端输入体验与缓冲区性能重构**：分离搜索主动跳转与后台输出重算并锚定匹配索引、打通搜索栏与终端双向 IME 焦点切换；默认 `EN` 模式切换为 Termux 同款 `TYPE_NULL` 并补全 Gboard 剪贴板粘贴分发；`ExtraKeysBar` 左侧键盘键合并 `EN / 中/EN` 长按切换；重构 `TerminalLine` 扁平原始数组存储与 `ReentrantLock` 分片让锁、ASCII 批写与 `onDraw` 背景合批绘制。
+> - **终端输入体验与缓冲区性能重构**：分离搜索主动跳转与后台输出重算并锚定匹配索引、打通搜索栏与终端双向 IME 焦点切换；默认 `EN` 模式切换为 Termux 同款 `TYPE_NULL` 并补全 Gboard 剪贴板粘贴分发；`ExtraKeysBar` 左侧键盘键合并 `EN / 中/EN` 长按切换；重构 `TerminalLine` 扁平原始数组存储与 `ReentrantLock` 分片让锁、ASCII 批写与 `onDraw` 背景合批绘制；新增全局可配 `terminalMaxScrollbackLines`（2K/5K/10K/20K），并将 `TerminalBufferEditorDialog` 升级为后台异步直出逻辑行 + `LazyColumn` 虚拟化逐行渲染（修复折行行号错位与 5036 行截断，实现两万行秒开与 120Hz 流畅缩放）。
 
 ### Phase 5+ 远期展望
 1. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。

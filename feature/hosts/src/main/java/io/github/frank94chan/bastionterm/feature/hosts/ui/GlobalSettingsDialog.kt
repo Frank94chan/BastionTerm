@@ -90,6 +90,7 @@ import io.github.frank94chan.bastionterm.core.model.BackspaceMode
 import io.github.frank94chan.bastionterm.core.model.RefreshRatePolicy
 import io.github.frank94chan.bastionterm.core.model.SelectionHighlightStyle
 import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
+import io.github.frank94chan.bastionterm.core.model.TerminalScrollbackDefaults
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
 
 /**
@@ -133,6 +134,9 @@ fun GlobalSettingsDialog(
     var autoReconnectOnNetworkDrop by remember(settings.autoReconnectOnNetworkDrop) { mutableStateOf(settings.autoReconnectOnNetworkDrop) }
     var autoReconnectMaxAttempts by remember(settings.autoReconnectMaxAttempts) { mutableIntStateOf(settings.autoReconnectMaxAttempts) }
     var refreshRatePolicy by remember(settings.refreshRatePolicy) { mutableStateOf(settings.refreshRatePolicy) }
+    var maxScrollbackLines by remember(settings.terminalMaxScrollbackLines) {
+        mutableIntStateOf(TerminalScrollbackDefaults.sanitize(settings.terminalMaxScrollbackLines))
+    }
 
     fun triggerSave() {
         viewModel.updateSettings(
@@ -142,6 +146,7 @@ fun GlobalSettingsDialog(
                 defaultColorScheme = colorScheme,
                 defaultColumns = columns,
                 defaultRows = settings.defaultRows,
+                terminalMaxScrollbackLines = TerminalScrollbackDefaults.sanitize(maxScrollbackLines),
                 defaultKeepAliveSeconds = keepAlive,
                 defaultBackspaceMode = backspaceMode,
                 hapticFeedbackEnabled = haptic,
@@ -874,6 +879,56 @@ fun GlobalSettingsDialog(
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "终端历史缓存行数 (Scrollback)",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                                )
+                                SingleLineBadge(
+                                    text = "$maxScrollbackLines 行",
+                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "控制新建终端会话可回滚与提取的最大历史行数（更高行数略增内存占用）",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                val options = TerminalScrollbackDefaults.PRESET_OPTIONS
+                                options.forEachIndexed { idx, preset ->
+                                    SegmentedButton(
+                                        selected = maxScrollbackLines == preset,
+                                        onClick = {
+                                            maxScrollbackLines = preset
+                                            triggerSave()
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size)
+                                    ) {
+                                        Text(
+                                            text = "${preset / 1000}K",
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }

@@ -12,6 +12,7 @@ import io.github.frank94chan.bastionterm.core.model.HighlightRule
 import io.github.frank94chan.bastionterm.core.model.RefreshRatePolicy
 import io.github.frank94chan.bastionterm.core.model.SelectionHighlightStyle
 import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
+import io.github.frank94chan.bastionterm.core.model.TerminalScrollbackDefaults
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,6 +95,9 @@ class PreferencesSettingsRepository @Inject constructor(
             defaultColorScheme = prefs.getString(KEY_DEFAULT_COLOR_SCHEME, TerminalFontDefaults.DEFAULT_COLOR_SCHEME) ?: TerminalFontDefaults.DEFAULT_COLOR_SCHEME,
             defaultColumns = prefs.getInt(KEY_DEFAULT_COLUMNS, 80),
             defaultRows = prefs.getInt(KEY_DEFAULT_ROWS, 24),
+            terminalMaxScrollbackLines = TerminalScrollbackDefaults.sanitize(
+                prefs.getInt(KEY_TERMINAL_MAX_SCROLLBACK_LINES, TerminalScrollbackDefaults.DEFAULT_LINES)
+            ),
             defaultKeepAliveSeconds = prefs.getInt(KEY_DEFAULT_KEEPALIVE, 10),
             defaultBackspaceMode = mode,
             hapticFeedbackEnabled = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true),
@@ -143,6 +147,10 @@ class PreferencesSettingsRepository @Inject constructor(
             putString(KEY_DEFAULT_COLOR_SCHEME, settings.defaultColorScheme)
             putInt(KEY_DEFAULT_COLUMNS, settings.defaultColumns)
             putInt(KEY_DEFAULT_ROWS, settings.defaultRows)
+            putInt(
+                KEY_TERMINAL_MAX_SCROLLBACK_LINES,
+                TerminalScrollbackDefaults.sanitize(settings.terminalMaxScrollbackLines)
+            )
             putInt(KEY_DEFAULT_KEEPALIVE, settings.defaultKeepAliveSeconds)
             putString(KEY_DEFAULT_BACKSPACE_MODE, settings.defaultBackspaceMode.name)
             putBoolean(KEY_HAPTIC_FEEDBACK, settings.hapticFeedbackEnabled)
@@ -225,5 +233,6 @@ class PreferencesSettingsRepository @Inject constructor(
         private const val KEY_TABLET_DUAL_PANE = "tablet_dual_pane"
         private const val KEY_LOCK_PHONE_PORTRAIT = "lock_phone_portrait"
         private const val KEY_REFRESH_RATE_POLICY = "refresh_rate_policy"
+        private const val KEY_TERMINAL_MAX_SCROLLBACK_LINES = "terminal_max_scrollback_lines"
     }
 }

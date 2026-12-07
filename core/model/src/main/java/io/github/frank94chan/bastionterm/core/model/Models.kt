@@ -342,6 +342,15 @@ enum class RefreshRatePolicy(val label: String, val description: String) {
     POWER_SAVE_60HZ("60Hz 省电", "限制最高 60Hz 刷新率以降低功耗")
 }
 
+object TerminalScrollbackDefaults {
+    const val MIN_LINES = 1000
+    const val DEFAULT_LINES = 5000
+    const val MAX_LINES = 20000
+    val PRESET_OPTIONS = listOf(2000, 5000, 10000, 20000)
+
+    fun sanitize(value: Int): Int = value.coerceIn(MIN_LINES, MAX_LINES)
+}
+
 @Serializable
 data class AppSettings(
     val defaultFont: String = TerminalFontDefaults.SYSTEM_MONOSPACE,
@@ -349,6 +358,7 @@ data class AppSettings(
     val defaultColorScheme: String = TerminalFontDefaults.DEFAULT_COLOR_SCHEME,
     val defaultColumns: Int = 80,
     val defaultRows: Int = 24,
+    val terminalMaxScrollbackLines: Int = TerminalScrollbackDefaults.DEFAULT_LINES,
     val defaultKeepAliveSeconds: Int = 10,
     val defaultBackspaceMode: BackspaceMode = BackspaceMode.DEL_ASCII_127,
     val hapticFeedbackEnabled: Boolean = true,

@@ -1137,13 +1137,19 @@ fun TerminalScreen(
         )
     }
     if (dialogState.showBufferEditorDialog) {
-        val fullBufferText = remember(activeSession) { activeSession.buffer.getAllText() }
         TerminalBufferEditorDialog(
-            initialText = fullBufferText,
+            buffer = activeSession.buffer,
             sessionTitle = activeSession.title,
             onPasteToTerminal = { textToSend ->
-                terminalViewRef?.scrollToBottom()
-                activeSession.transport?.write(textToSend)
+                val viewRef = terminalViewRef
+                if (viewRef != null) {
+                    viewRef.pasteText(textToSend)
+                } else {
+                    val sanitized = TerminalInputHandler.sanitizeClipboardPasteText(textToSend)
+                    if (sanitized.isNotEmpty()) {
+                        activeSession.transport?.write(sanitized)
+                    }
+                }
             },
             onDismiss = { viewModel.updateDialogs { it.copy(showBufferEditorDialog = false) } }
         )

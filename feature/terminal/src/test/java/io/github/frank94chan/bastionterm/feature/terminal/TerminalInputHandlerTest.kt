@@ -4,6 +4,8 @@ import android.view.KeyEvent
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalInputHandler
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalSearchAnchor
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalView
+import io.github.frank94chan.bastionterm.feature.terminal.ui.normalizeSelectedLineRange
+import io.github.frank94chan.bastionterm.feature.terminal.ui.searchLogicalLines
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -202,5 +204,22 @@ class TerminalInputHandlerTest {
                 preservePosition = false
             )
         )
+    }
+
+    @Test
+    fun `searchLogicalLines and normalizeSelectedLineRange handle large index and invalid regex safely`() {
+        val lines = List(6000) { idx -> if (idx == 5500) "ERROR node_5500 failed" else "ok line $idx" }
+        val (matches, invalid) = searchLogicalLines(lines, "node_5500", isRegex = false, caseSensitive = true)
+        assertFalse(invalid)
+        assertEquals(1, matches.size)
+        assertEquals(5500, matches[0].lineIndex)
+        assertEquals(6 until 15, matches[0].rangeInLine)
+
+        val (badMatches, badFlag) = searchLogicalLines(lines, "[unclosed", isRegex = true, caseSensitive = false)
+        assertTrue(badFlag)
+        assertTrue(badMatches.isEmpty())
+
+        assertEquals(12..5500, normalizeSelectedLineRange(5500, 12, lines.size))
+        assertEquals(null, normalizeSelectedLineRange(null, 5, lines.size))
     }
 }

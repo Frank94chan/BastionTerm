@@ -185,4 +185,26 @@ class TerminalEmulatorSecurityAndVtTest {
         reader.join()
         assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
     }
+
+    @Test
+    fun testConfigurableScrollbackBeyond5036AndLogicalLinesSnapshot() {
+        val buf = TerminalBuffer(columns = 10, rows = 4, maxScrollback = 10000)
+        val parser = TerminalParser(buf)
+        val sb = StringBuilder()
+        for (i in 1..6000) {
+            sb.append("L").append(i).append("\r\n")
+        }
+        parser.feed(sb.toString())
+
+        val logical = buf.getLogicalLinesSnapshot()
+        assertEquals(6000, logical.size)
+        assertEquals("L1", logical.first())
+        assertEquals("L6000", logical.last())
+
+        // Wrapped long physical line collapses back into one logical line
+        val wrapBuf = TerminalBuffer(columns = 6, rows = 4, maxScrollback = 100)
+        val wrapParser = TerminalParser(wrapBuf)
+        wrapParser.feed("1234567890\r\nok")
+        assertEquals(listOf("1234567890", "ok"), wrapBuf.getLogicalLinesSnapshot())
+    }
 }

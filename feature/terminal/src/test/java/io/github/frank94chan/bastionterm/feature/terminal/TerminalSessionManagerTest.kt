@@ -439,4 +439,20 @@ class TerminalSessionManagerTest {
         assertFalse(s1.hasPendingBell)
         assertFalse(s1.hasBackgroundAlert)
     }
+
+    @Test
+    fun `openSession applies configured terminalMaxScrollbackLines from appSettingsProvider`() = runTest {
+        val manager = TerminalSessionManager(
+            scope = this,
+            appSettingsProvider = {
+                io.github.frank94chan.bastionterm.core.model.AppSettings(terminalMaxScrollbackLines = 20000)
+            }
+        )
+        val session = manager.openSession(
+            host1.copy(protocol = io.github.frank94chan.bastionterm.core.model.ConnectionProtocol.LOCAL_SHELL),
+            identity
+        )
+        assertEquals(20000, session.buffer.maxScrollback)
+        session.readJob?.cancel()
+    }
 }
