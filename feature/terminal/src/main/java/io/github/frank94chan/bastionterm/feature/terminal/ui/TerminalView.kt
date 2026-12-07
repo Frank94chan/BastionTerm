@@ -1019,7 +1019,7 @@ class TerminalView @JvmOverloads constructor(
         if (cachedHighlights.isEmpty()) return null
 
         val cached = lineHighlightCache.get(lineId)
-        val colCount = line.cells.size
+        val colCount = line.columnCount
         if (cached != null &&
             cached.lineVersion == line.version &&
             cached.rulesVersion == highlightRulesVersion &&
@@ -1033,12 +1033,11 @@ class TerminalView @JvmOverloads constructor(
         }
         reusableLineSb.setLength(0)
         var charCount = 0
-        val cells = line.cells
-        for (col in cells.indices) {
-            val c = cells[col]
-            if (c.width != 0) {
+        for (col in 0 until colCount) {
+            if (line.getWidth(col) != 0) {
                 reusableColMapping[charCount++] = col
-                reusableLineSb.append(if (c.char == '\u0000') ' ' else c.char)
+                val ch = line.getChar(col)
+                reusableLineSb.append(if (ch == '\u0000') ' ' else ch)
             }
         }
         if (reusableLineSb.isBlank()) return null
@@ -1190,10 +1189,25 @@ class TerminalView @JvmOverloads constructor(
         val selectionVisuals = activeSelectionVisuals
         val selectionEdgeThicknessPx = (resources.displayMetrics.density * 1.15f).coerceAtLeast(1.5f)
 
+        val matchesSnapshot = searchMatches
+        val hasMatches = matchesSnapshot.isNotEmpty()
+        var nextMatchCursor = if (hasMatches && snapshotState.activeRowCount > 0) {
+            val startGlobal = snapshotState.startGlobalIndex
+            var lo = 0
+            var hi = matchesSnapshot.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (matchesSnapshot[mid].lineIndex < startGlobal) lo = mid + 1 else hi = mid
+            }
+            lo
+        } else {
+            0
+        }
+
         for (y in 0 until snapshotState.activeRowCount) {
             if (y >= visibleLines.size) break
             val line = visibleLines[y]
-            val row = line.cells
+            val colCount = line.columnCount
             val posY = y * charHeightPx + renderTopOffsetPx
             val baseline = posY + textVerticalOffset
             val currentGlobalLine = snapshotState.startGlobalIndex + y
@@ -1205,36 +1219,71 @@ class TerminalView @JvmOverloads constructor(
             val boldOv = highlightEntry?.boldOverride
             val ulOv = highlightEntry?.underlineOverride
 
-            val hasMatchesOnLine = searchMatches.isNotEmpty()
-
-            // 阶段 1：背景色、搜索高亮与划选选区绘制
-            for (x in row.indices) {
-                val cell = row[x]
+            // 阶段 1A：合并同行连续相同背景色并批绘制 drawRect
+            var bgRunColor = 0
+            var bgRunStartX = 0f
+            var bgRunEndX = 0f
+            for (x in 0 until colCount) {
                 val posX = x * charWidthPx
-                val cellW = if (cell.width == 2) charWidthPx * 2f else charWidthPx
+                val cellWidth = line.getWidth(x)
+                val cellW = if (cellWidth == 2) charWidthPx * 2f else charWidthPx
 
                 val ovBg = if (bgOv != null && x < bgOv.size) bgOv[x] else 0
                 val ovFg = if (fgOv != null && x < fgOv.size) fgOv[x] else 0
-                val rawBg = if (ovBg != 0) ovBg else resolveCellColor(cell.bgColor, isForeground = false)
-                val rawFg = if (ovFg != 0) ovFg else resolveCellColor(cell.fgColor, isForeground = true)
-                val effectiveBg = if (cell.isInverse) rawFg else rawBg
+                val rawBg = if (ovBg != 0) ovBg else resolveCellColor(line.getBgColor(x), isForeground = false)
+                val rawFg = if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(x), isForeground = true)
+                val effectiveBg = if (line.isCellInverse(x)) rawFg else rawBg
                 if (effectiveBg != 0) {
-                    bgPaint.color = effectiveBg
-                    canvas.drawRect(posX, posY, posX + cellW, posY + charHeightPx, bgPaint)
-                }
-
-                if (hasMatchesOnLine) {
-                    for (mIdx in searchMatches.indices) {
-                        val match = searchMatches[mIdx]
-                        if (match.lineIndex == currentGlobalLine && x >= match.startCol && x < match.endCol) {
-                            val paint = if (mIdx == currentSearchMatchIndex) activeSearchMatchPaint else searchMatchPaint
-                            canvas.drawRect(posX, posY, posX + cellW, posY + charHeightPx, paint)
-                            break
+                    if (bgRunColor == effectiveBg && kotlin.math.abs(posX - bgRunEndX) <= 0.5f) {
+                        bgRunEndX = posX + cellW
+                    } else {
+                        if (bgRunColor != 0) {
+                            bgPaint.color = bgRunColor
+                            canvas.drawRect(bgRunStartX, posY, bgRunEndX, posY + charHeightPx, bgPaint)
                         }
+                        bgRunColor = effectiveBg
+                        bgRunStartX = posX
+                        bgRunEndX = posX + cellW
                     }
+                } else if (bgRunColor != 0) {
+                    bgPaint.color = bgRunColor
+                    canvas.drawRect(bgRunStartX, posY, bgRunEndX, posY + charHeightPx, bgPaint)
+                    bgRunColor = 0
                 }
+            }
+            if (bgRunColor != 0) {
+                bgPaint.color = bgRunColor
+                canvas.drawRect(bgRunStartX, posY, bgRunEndX, posY + charHeightPx, bgPaint)
+            }
 
-                if (isSelectionActive) {
+            // 阶段 1B：按行有序游标 O(1) 绘制该行命中的搜索高亮区间
+            if (hasMatches) {
+                while (nextMatchCursor < matchesSnapshot.size && matchesSnapshot[nextMatchCursor].lineIndex < currentGlobalLine) {
+                    nextMatchCursor++
+                }
+                var mIdx = nextMatchCursor
+                while (mIdx < matchesSnapshot.size && matchesSnapshot[mIdx].lineIndex == currentGlobalLine) {
+                    val match = matchesSnapshot[mIdx]
+                    val startCol = match.startCol.coerceIn(0, colCount)
+                    val endCol = match.endCol.coerceIn(startCol, colCount)
+                    if (endCol > startCol) {
+                        val paint = if (mIdx == currentSearchMatchIndex) activeSearchMatchPaint else searchMatchPaint
+                        canvas.drawRect(
+                            startCol * charWidthPx,
+                            posY,
+                            endCol * charWidthPx,
+                            posY + charHeightPx,
+                            paint
+                        )
+                    }
+                    mIdx++
+                }
+                nextMatchCursor = mIdx
+            }
+
+            // 阶段 1C：划选选区高亮与拖拽手柄定位（仅当选区激活且落在当前行区间内执行）
+            if (isSelectionActive && currentGlobalLine in normStartLine..normEndLine) {
+                for (x in 0 until colCount) {
                     val isSelected = isCellInSelection(
                         globalLine = currentGlobalLine,
                         col = x,
@@ -1243,6 +1292,8 @@ class TerminalView @JvmOverloads constructor(
                         endLine = normEndLine,
                         endCol = normEndCol
                     )
+                    val posX = x * charWidthPx
+                    val cellW = if (line.getWidth(x) == 2) charWidthPx * 2f else charWidthPx
                     if (isSelected) {
                         canvas.drawRect(posX, posY, posX + cellW, posY + charHeightPx, selectionHighlightPaint)
                         if (!isCellInSelection(currentGlobalLine - 1, x, normStartLine, normStartCol, normEndLine, normEndCol)) {
@@ -1265,8 +1316,8 @@ class TerminalView @JvmOverloads constructor(
                 }
             }
 
-            // 阶段 2：Run 合并文本绘制
-            ensureRunCharCapacity(row.size)
+            // 阶段 2：Run 合并文本绘制（直接读取原始数组，零 TerminalCell 对象分配）
+            ensureRunCharCapacity(colCount)
 
             var runLen = 0
             var runStartX = 0f
@@ -1289,22 +1340,26 @@ class TerminalView @JvmOverloads constructor(
             }
 
             var col = 0
-            while (col < row.size) {
-                val cell = row[col]
+            while (col < colCount) {
+                val cellWidth = line.getWidth(col)
+                val cellChar = line.getChar(col)
+                val cellSurrogate = line.getSurrogate(col)
                 val ovBg = if (bgOv != null && col < bgOv.size) bgOv[col] else 0
                 val ovFg = if (fgOv != null && col < fgOv.size) fgOv[col] else 0
-                val rawFg = if (ovFg != 0) ovFg else resolveCellColor(cell.fgColor, isForeground = true)
-                val rawBg = if (ovBg != 0) ovBg else resolveCellColor(cell.bgColor, isForeground = false)
-                var effectiveFg = if (cell.isInverse) {
+                val rawFg = if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(col), isForeground = true)
+                val rawBg = if (ovBg != 0) ovBg else resolveCellColor(line.getBgColor(col), isForeground = false)
+                var effectiveFg = if (line.isCellInverse(col)) {
                     if (rawBg != 0) rawBg else scheme.backgroundArgb
                 } else {
                     rawFg
                 }
-                if (cell.isDim) {
+                if (line.isCellDim(col)) {
                     effectiveFg = (effectiveFg and 0x00FF_FFFF) or 0xAA00_0000.toInt()
                 }
-                if (isSelectionActive && isCellInSelection(currentGlobalLine, col, normStartLine, normStartCol, normEndLine, normEndCol)) {
-                    val cellUnderlyingBg = if (cell.isInverse) rawFg else rawBg
+                if (isSelectionActive && currentGlobalLine in normStartLine..normEndLine &&
+                    isCellInSelection(currentGlobalLine, col, normStartLine, normStartCol, normEndLine, normEndCol)
+                ) {
+                    val cellUnderlyingBg = if (line.isCellInverse(col)) rawFg else rawBg
                     val compositeSelBg = if (selectionVisuals.isInverse || cellUnderlyingBg == 0) {
                         selectionVisuals.compositeBgArgb
                     } else {
@@ -1317,12 +1372,12 @@ class TerminalView @JvmOverloads constructor(
                         isInverse = selectionVisuals.isInverse
                     )
                 }
-                val effectiveBold = (boldOv != null && col < boldOv.size && boldOv[col]) || cell.isBold
-                val effectiveUnderline = (ulOv != null && col < ulOv.size && ulOv[col]) || cell.isUnderline
-                val effectiveItalic = cell.isItalic
-                val effectiveStrike = cell.isStrikethrough
+                val effectiveBold = (boldOv != null && col < boldOv.size && boldOv[col]) || line.isCellBold(col)
+                val effectiveUnderline = (ulOv != null && col < ulOv.size && ulOv[col]) || line.isCellUnderline(col)
+                val effectiveItalic = line.isCellItalic(col)
+                val effectiveStrike = line.isCellStrikethrough(col)
 
-                if (cell.width == 1 && cell.char != ' ' && cell.char != '\u0000' && cell.surrogate == '\u0000') {
+                if (cellWidth == 1 && cellChar != ' ' && cellChar != '\u0000' && cellSurrogate == '\u0000') {
                     if (runLen > 0 && (
                             effectiveFg != currentRunFg ||
                                 effectiveBold != currentRunBold ||
@@ -1342,21 +1397,21 @@ class TerminalView @JvmOverloads constructor(
                         currentRunUnderline = effectiveUnderline
                         currentRunStrike = effectiveStrike
                     }
-                    runCharBuffer[runLen++] = cell.char
+                    runCharBuffer[runLen++] = cellChar
                 } else {
                     flushTextRun()
-                    if (cell.width != 0 && cell.char != ' ' && cell.char != '\u0000') {
+                    if (cellWidth != 0 && cellChar != ' ' && cellChar != '\u0000') {
                         textPaint.color = effectiveFg
                         textPaint.isFakeBoldText = effectiveBold
                         textPaint.textSkewX = if (effectiveItalic) -0.22f else 0f
                         textPaint.isUnderlineText = effectiveUnderline
                         textPaint.isStrikeThruText = effectiveStrike
-                        if (cell.surrogate != '\u0000') {
-                            runCharBuffer[0] = cell.char
-                            runCharBuffer[1] = cell.surrogate
+                        if (cellSurrogate != '\u0000') {
+                            runCharBuffer[0] = cellChar
+                            runCharBuffer[1] = cellSurrogate
                             canvas.drawText(runCharBuffer, 0, 2, col * charWidthPx, baseline, textPaint)
                         } else {
-                            runCharBuffer[0] = cell.char
+                            runCharBuffer[0] = cellChar
                             canvas.drawText(runCharBuffer, 0, 1, col * charWidthPx, baseline, textPaint)
                         }
                     }
@@ -1395,10 +1450,10 @@ class TerminalView @JvmOverloads constructor(
             val cursorSnapshotRow = actualExtraTop + cY
 
             if (!cursorBlinkingEnabled || isCursorVisible) {
-                val cursorCell = if (cursorSnapshotRow in visibleLines.indices && cX in visibleLines[cursorSnapshotRow].cells.indices) {
-                    visibleLines[cursorSnapshotRow].cells[cX]
-                } else null
-                val cursorWidth = if (cursorCell?.width == 2) charWidthPx * 2f else charWidthPx
+                val isWideCursor = cursorSnapshotRow in visibleLines.indices &&
+                    cX in 0 until visibleLines[cursorSnapshotRow].columnCount &&
+                    visibleLines[cursorSnapshotRow].getWidth(cX) == 2
+                val cursorWidth = if (isWideCursor) charWidthPx * 2f else charWidthPx
 
                 canvas.drawRect(
                     cursorLeft,

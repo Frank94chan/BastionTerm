@@ -118,4 +118,71 @@ class TerminalEmulatorSecurityAndVtTest {
         assertEquals(128, sanitized.length)
         assertTrue(sanitized.startsWith("prod-evila"))
     }
+
+    @Test
+    fun testAsciiBatchFastPathWrappingWideOverwriteAndSearchSnapshot() {
+        val buf = TerminalBuffer(10, 4)
+        val parser = TerminalParser(buf)
+        parser.feed("\u001B[1;31m中文\u001B[0m\r\n")
+        // Overwrite column 1 (wide char continuation) with ASCII span
+        parser.feed("\u001B[1;2HABCDEFGH")
+        val row0 = buf.getLine(0)!!
+        assertEquals(' ', row0.getChar(0))
+        assertEquals('A', row0.getChar(1))
+        assertEquals('H', row0.getChar(8))
+
+        // Wrap across multiple rows via contiguous ASCII batch (> columns)
+        parser.feed("\r\n0123456789xyz")
+        assertEquals("0123456789", buf.getLineText(1))
+        assertEquals("xyz", buf.getLineText(2))
+        assertTrue(buf.getLine(1)!!.isWrapped)
+        assertFalse(buf.getLine(2)!!.isWrapped)
+
+        // Lightweight search snapshot maps columns cleanly without blank lines
+        parser.feed("\r\n\u001B[32mok中\u001B[0m")
+        val snaps = buf.snapshotNonBlankSearchLines()
+        val lastSnap = snaps.last()
+        assertTrue(lastSnap.text.startsWith("ok中"))
+        assertEquals(0, lastSnap.colMap[0]) // 'o'
+        assertEquals(1, lastSnap.colEndMap[0])
+        assertEquals(2, lastSnap.colMap[2]) // '中'
+        assertEquals(4, lastSnap.colEndMap[2])
+    }
+
+    @Test
+    fun testConcurrentFeedAndViewportSnapshotRemainsConsistent() {
+        val buf = TerminalBuffer(80, 24, maxScrollback = 500)
+        val parser = TerminalParser(buf)
+        val payload = ("INFO 2026-12-08 streaming rapid log output line ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\r\n")
+            .repeat(80)
+        val snapshot = TerminalBuffer.ViewportSnapshotState()
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+
+        val writer = Thread {
+            try {
+                repeat(20) {
+                    val bytes = payload.toByteArray(Charsets.UTF_8)
+                    parser.feed(bytes, bytes.size)
+                }
+            } catch (t: Throwable) {
+                errors.add(t)
+            }
+        }
+        val reader = Thread {
+            try {
+                repeat(60) {
+                    buf.snapshotViewport(scrollOffset = 0, dest = snapshot, extraTopRows = 1)
+                    assertEquals(80, snapshot.columns)
+                    assertTrue(snapshot.activeRowCount in 24..25)
+                }
+            } catch (t: Throwable) {
+                errors.add(t)
+            }
+        }
+        writer.start()
+        reader.start()
+        writer.join()
+        reader.join()
+        assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
+    }
 }

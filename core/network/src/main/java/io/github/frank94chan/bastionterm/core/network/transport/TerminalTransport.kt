@@ -96,7 +96,7 @@ class SshTerminalTransport(
     }
 
     suspend fun runReadLoop(onOutputBytes: (ByteArray, Int) -> Unit): Boolean = withContext(Dispatchers.IO) {
-        val buffer = ByteArray(4096)
+        val buffer = ByteArray(16384)
         val stream = sshSession.inputStream
         var streamErrored = false
         try {

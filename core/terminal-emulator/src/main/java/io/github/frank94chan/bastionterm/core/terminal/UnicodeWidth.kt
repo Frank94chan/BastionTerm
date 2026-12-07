@@ -13,6 +13,11 @@ object UnicodeWidth {
      * 获取指定 Unicode CodePoint 的终端列宽（0, 1 或 2）
      */
     fun getCharWidth(codePoint: Int): Int {
+        // 0. ASCII 可打印字符快路径（跳过 ICU 字符分类与 25+ 段宽字符区间检查）
+        if (codePoint in 0x20..0x7E) {
+            return 1
+        }
+
         // 1. 空字符与控制字符
         if (codePoint == 0 || (codePoint in 1..31) || (codePoint in 0x7F..0x9F)) {
             return 0

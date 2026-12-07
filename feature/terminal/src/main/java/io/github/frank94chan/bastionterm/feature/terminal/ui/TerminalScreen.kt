@@ -121,6 +121,7 @@ import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSession
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSessionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.frank94chan.bastionterm.core.designsystem.components.TerminalRttHudPill
 import io.github.frank94chan.bastionterm.core.designsystem.components.TerminalTelemetryDetailDialog
 import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
@@ -173,6 +174,7 @@ fun TerminalScreen(
     var searchMatches by remember { mutableStateOf<List<TerminalView.TerminalSearchMatch>>(emptyList()) }
     var currentMatchIndex by remember { mutableIntStateOf(-1) }
     var searchDebounceTrigger by remember { mutableLongStateOf(0L) }
+    val searchRefreshQueued = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val searchFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     var ctrlActive by remember { mutableStateOf(false) }
@@ -190,7 +192,16 @@ fun TerminalScreen(
         }
     }
 
-    fun performSearch(
+    fun scheduleSearchRefresh(targetView: TerminalView) {
+        if (isSearchActive && searchQuery.isNotEmpty() && searchRefreshQueued.compareAndSet(false, true)) {
+            targetView.post {
+                searchRefreshQueued.set(false)
+                searchDebounceTrigger = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun performSearch(
         query: String,
         caseSensitive: Boolean,
         isRegexMode: Boolean,
@@ -205,7 +216,11 @@ fun TerminalScreen(
         }
         val previousMatch = searchMatches.getOrNull(currentMatchIndex)
         val previousIndex = currentMatchIndex
-        val matches = performTerminalSearch(activeSession.buffer, query, caseSensitive, isRegexMode)
+        val bufferSnapshotTarget = activeSession.buffer
+        val matches = withContext(Dispatchers.Default) {
+            performTerminalSearch(bufferSnapshotTarget, query, caseSensitive, isRegexMode)
+        }
+        if (!isSearchActive || searchQuery != query) return
         searchMatches = matches
         terminalViewRef?.searchMatches = matches
         if (matches.isNotEmpty()) {
@@ -402,9 +417,7 @@ fun TerminalScreen(
             if (currentActiveSession.id == boundSession.id) {
                 terminalViewRef?.let { tv ->
                     tv.requestTerminalRedraw()
-                    if (isSearchActive && searchQuery.isNotEmpty()) {
-                        tv.post { searchDebounceTrigger = System.currentTimeMillis() }
-                    }
+                    scheduleSearchRefresh(tv)
                 }
             }
         }
@@ -599,6 +612,11 @@ fun TerminalScreen(
                     forceAsciiInput = !forceAsciiInput
                     terminalViewRef?.forceAsciiInput = forceAsciiInput
                     terminalViewRef?.requestFocus()
+                    android.widget.Toast.makeText(
+                        context,
+                        if (forceAsciiInput) "输入模式：EN 纯英文直出 (无联想)" else "输入模式：中/EN 混合输入",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                 },
                 applicationCursorKeys = activeSession.buffer.applicationCursorKeys,
                 onOpenSnippets = {
@@ -665,9 +683,7 @@ fun TerminalScreen(
                         initialBoundSession.onOutputReceived = {
                             if (currentActiveSession.id == initialBoundSession.id) {
                                 requestTerminalRedraw()
-                                if (isSearchActive && searchQuery.isNotEmpty()) {
-                                    post { searchDebounceTrigger = System.currentTimeMillis() }
-                                }
+                                scheduleSearchRefresh(this)
                             }
                         }
 
@@ -734,9 +750,7 @@ fun TerminalScreen(
                         boundSession.onOutputReceived = {
                             if (currentActiveSession.id == boundSession.id) {
                                 view.requestTerminalRedraw()
-                                if (isSearchActive && searchQuery.isNotEmpty()) {
-                                    view.post { searchDebounceTrigger = System.currentTimeMillis() }
-                                }
+                                scheduleSearchRefresh(view)
                             }
                         }
                     }
@@ -1768,7 +1782,7 @@ fun performTerminalSearch(
 ): List<TerminalView.TerminalSearchMatch> {
     if (query.isEmpty()) return emptyList()
     val results = mutableListOf<TerminalView.TerminalSearchMatch>()
-    val lines = buffer.getAllLines()
+    val lines = buffer.snapshotNonBlankSearchLines()
     val flags = if (caseSensitive) 0 else java.util.regex.Pattern.CASE_INSENSITIVE
     val pattern = try {
         if (isRegexMode) {
@@ -1780,37 +1794,19 @@ fun performTerminalSearch(
         return emptyList()
     }
 
-    for (lineIdx in lines.indices) {
-        val line = lines[lineIdx]
-        val row = line.cells
-        val sb = StringBuilder()
-        val colMap = IntArray(row.size)
-        var charCount = 0
-        for (col in row.indices) {
-            val c = row[col]
-            if (c.width != 0) {
-                colMap[charCount] = col
-                sb.append(if (c.char == '\u0000') ' ' else c.char)
-                charCount++
-            }
-        }
-        val text = sb.toString()
-        if (text.isNotBlank()) {
-            val matcher = pattern.matcher(text)
-            while (matcher.find()) {
-                val startChar = matcher.start()
-                val endChar = matcher.end()
-                if (startChar < charCount) {
-                    val startCol = colMap[startChar]
-                    val endCol = if (endChar - 1 < charCount) {
-                        val lastCol = colMap[endChar - 1]
-                        val lastCell = row[lastCol]
-                        (lastCol + (if (lastCell.width == 2) 2 else 1)).coerceAtMost(row.size)
-                    } else {
-                        row.size
-                    }
-                    results.add(TerminalView.TerminalSearchMatch(lineIdx, startCol, endCol))
+    for (snap in lines) {
+        val matcher = pattern.matcher(snap.text)
+        while (matcher.find()) {
+            val startChar = matcher.start()
+            val endChar = matcher.end()
+            if (startChar < snap.charCount) {
+                val startCol = snap.colMap[startChar]
+                val endCol = if (endChar - 1 < snap.charCount) {
+                    snap.colEndMap[endChar - 1]
+                } else {
+                    snap.cols
                 }
+                results.add(TerminalView.TerminalSearchMatch(snap.lineIndex, startCol, endCol))
             }
         }
     }

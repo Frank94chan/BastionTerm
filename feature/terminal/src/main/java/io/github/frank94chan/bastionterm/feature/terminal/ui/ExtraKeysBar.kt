@@ -2,12 +2,16 @@ package io.github.frank94chan.bastionterm.feature.terminal.ui
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -16,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.EditNote
@@ -123,22 +129,22 @@ fun ExtraKeysBar(
                                 onToggleCtrl = onToggleCtrl,
                                 onToggleAlt = onToggleAlt,
                                 isKeyboardVisible = isKeyboardVisible,
+                                forceAsciiInput = forceAsciiInput,
+                                onToggleForceAscii = onToggleForceAscii,
                                 onSendKey = onSendKey,
                                 onToggleKeyboard = onToggleKeyboard,
                                 onOpenBufferEditor = onOpenBufferEditor,
                                 onOpenSnippets = onOpenSnippets,
                                 onOpenBatchCommand = onOpenBatchCommand,
-                                withHaptic = withHaptic
-                            )
-                        }
-
-                        if (onToggleForceAscii != null) {
-                            ToggleKeyButton(
-                                label = if (forceAsciiInput) "EN" else "中/EN",
-                                isActive = forceAsciiInput,
-                                width = keyWidth,
-                                height = keyHeight,
-                                onToggle = withHaptic(onToggleForceAscii)
+                                withHaptic = withHaptic,
+                                withLongPressHaptic = { action ->
+                                    {
+                                        if (hapticFeedbackEnabled) {
+                                            hostView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        }
+                                        action()
+                                    }
+                                }
                             )
                         }
 
@@ -178,12 +184,22 @@ fun ExtraKeysBar(
                                     onToggleCtrl = onToggleCtrl,
                                     onToggleAlt = onToggleAlt,
                                     isKeyboardVisible = isKeyboardVisible,
+                                    forceAsciiInput = forceAsciiInput,
+                                    onToggleForceAscii = onToggleForceAscii,
                                     onSendKey = onSendKey,
                                     onToggleKeyboard = onToggleKeyboard,
                                     onOpenBufferEditor = onOpenBufferEditor,
                                     onOpenSnippets = onOpenSnippets,
                                     onOpenBatchCommand = onOpenBatchCommand,
-                                    withHaptic = withHaptic
+                                    withHaptic = withHaptic,
+                                    withLongPressHaptic = { action ->
+                                        {
+                                            if (hapticFeedbackEnabled) {
+                                                hostView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            }
+                                            action()
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -194,6 +210,7 @@ fun ExtraKeysBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RenderExtraKey(
     keyId: String,
@@ -203,6 +220,8 @@ private fun RenderExtraKey(
     altActive: Boolean,
     applicationCursorKeys: Boolean,
     isKeyboardVisible: Boolean,
+    forceAsciiInput: Boolean,
+    onToggleForceAscii: (() -> Unit)?,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
     onSendKey: (String) -> Unit,
@@ -210,23 +229,59 @@ private fun RenderExtraKey(
     onOpenBufferEditor: (() -> Unit)?,
     onOpenSnippets: (() -> Unit)?,
     onOpenBatchCommand: (() -> Unit)?,
-    withHaptic: (() -> Unit) -> () -> Unit
+    withHaptic: (() -> Unit) -> () -> Unit,
+    withLongPressHaptic: (() -> Unit) -> () -> Unit
 ) {
     when (keyId) {
         "KEYBOARD" -> {
-            FunctionKeyButton(
-                onClick = withHaptic(onToggleKeyboard),
-                width = width,
-                height = height,
-                borderColor = if (isKeyboardVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                containerColor = if (isKeyboardVisible) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.primary
+            val shape = RoundedCornerShape(4.dp)
+            val borderColor = if (isKeyboardVisible) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            }
+            val containerColor = if (isKeyboardVisible) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            }
+            Surface(
+                shape = shape,
+                color = containerColor,
+                contentColor = MaterialTheme.colorScheme.primary,
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .width(width)
+                    .height(height)
+                    .clip(shape)
+                    .combinedClickable(
+                        onClick = withHaptic(onToggleKeyboard),
+                        onLongClick = onToggleForceAscii?.let(withLongPressHaptic)
+                    )
             ) {
-                Icon(
-                    imageVector = if (isKeyboardVisible) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
-                    contentDescription = if (isKeyboardVisible) "收起软键盘" else "唤起软键盘",
-                    modifier = Modifier.size(15.dp)
-                )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isKeyboardVisible) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                            contentDescription = if (isKeyboardVisible) "单击收起软键盘，长按切换中英文输入" else "单击唤起软键盘，长按切换中英文输入",
+                            modifier = Modifier.size(13.5.dp)
+                        )
+                        Text(
+                            text = if (forceAsciiInput) "EN" else "中",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
         }
         "BUFFER_EDITOR" -> {

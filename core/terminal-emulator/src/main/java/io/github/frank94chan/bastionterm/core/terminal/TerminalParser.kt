@@ -42,27 +42,38 @@ class TerminalParser(
         .onMalformedInput(CodingErrorAction.REPLACE)
         .onUnmappableCharacter(CodingErrorAction.REPLACE)
     private var leftoverBytes: ByteArray? = null
+    private var decodeByteBuf = ByteArray(16384)
+    private var decodeCharBuf = CharBuffer.allocate(16384)
+    private val pendingResponses = ArrayList<String>(4)
+    private var pendingBellCount = 0
 
     @Synchronized
     fun feed(data: ByteArray, length: Int) {
         if (length <= 0) return
 
-        val inputBytes: ByteArray
-        if (leftoverBytes != null && leftoverBytes!!.isNotEmpty()) {
-            inputBytes = ByteArray(leftoverBytes!!.size + length)
-            System.arraycopy(leftoverBytes!!, 0, inputBytes, 0, leftoverBytes!!.size)
-            System.arraycopy(data, 0, inputBytes, leftoverBytes!!.size, length)
+        val inBuf: ByteBuffer
+        val left = leftoverBytes
+        if (left != null && left.isNotEmpty()) {
+            val totalLen = left.size + length
+            if (decodeByteBuf.size < totalLen) {
+                decodeByteBuf = ByteArray(maxOf(totalLen, decodeByteBuf.size * 2))
+            }
+            System.arraycopy(left, 0, decodeByteBuf, 0, left.size)
+            System.arraycopy(data, 0, decodeByteBuf, left.size, length)
             leftoverBytes = null
+            inBuf = ByteBuffer.wrap(decodeByteBuf, 0, totalLen)
         } else {
-            inputBytes = ByteArray(length)
-            System.arraycopy(data, 0, inputBytes, 0, length)
+            inBuf = ByteBuffer.wrap(data, 0, length)
         }
 
-        val inBuf = ByteBuffer.wrap(inputBytes)
-        val maxChars = (inputBytes.size * utf8Decoder.maxCharsPerByte()).toInt() + 4
-        val outBuf = CharBuffer.allocate(maxChars)
+        val maxChars = (inBuf.remaining() * utf8Decoder.maxCharsPerByte()).toInt() + 4
+        if (decodeCharBuf.capacity() < maxChars) {
+            decodeCharBuf = CharBuffer.allocate(maxOf(maxChars, decodeCharBuf.capacity() * 2))
+        } else {
+            decodeCharBuf.clear()
+        }
 
-        utf8Decoder.decode(inBuf, outBuf, false)
+        utf8Decoder.decode(inBuf, decodeCharBuf, false)
         if (inBuf.hasRemaining()) {
             val rem = inBuf.remaining()
             val remBytes = ByteArray(rem)
@@ -70,9 +81,9 @@ class TerminalParser(
             leftoverBytes = remBytes
         }
 
-        outBuf.flip()
-        if (outBuf.hasRemaining()) {
-            val decoded = outBuf.toString()
+        decodeCharBuf.flip()
+        if (decodeCharBuf.hasRemaining()) {
+            val decoded = decodeCharBuf.toString()
             onDecodedText?.invoke(decoded)
             feed(decoded)
         }
@@ -80,14 +91,40 @@ class TerminalParser(
 
     @Synchronized
     fun feed(text: String) {
-        synchronized(buffer) {
-            feedLocked(text)
+        if (text.isEmpty()) return
+        var offset = 0
+        while (offset < text.length) {
+            pendingResponses.clear()
+            pendingBellCount = 0
+            offset = buffer.withBufferLock {
+                feedChunkLocked(text, offset)
+            }
+            if (pendingBellCount > 0) {
+                val bellCb = onBell
+                if (bellCb != null) {
+                    repeat(pendingBellCount) { bellCb() }
+                }
+                pendingBellCount = 0
+            }
+            if (pendingResponses.isNotEmpty()) {
+                val respCb = onResponse
+                if (respCb != null) {
+                    for (r in pendingResponses) {
+                        respCb(r)
+                    }
+                }
+                pendingResponses.clear()
+            }
+            if (offset < text.length && buffer.hasQueuedLockWaiters()) {
+                Thread.yield()
+            }
         }
     }
 
-    private fun feedLocked(text: String) {
-        var i = 0
-        while (i < text.length) {
+    private fun feedChunkLocked(text: String, startOffset: Int): Int {
+        var i = startOffset
+        val len = text.length
+        while (i < len) {
             val c = text[i]
 
             if (c == '\u0018' || c == '\u001A') {
@@ -100,16 +137,31 @@ class TerminalParser(
 
             when (state) {
                 State.NORMAL -> {
+                    if (c in '\u0020'..'\u007E') {
+                        var spanEnd = i + 1
+                        val spanLimit = minOf(len, i + LOCK_YIELD_INTERVAL_CHARS)
+                        while (spanEnd < spanLimit) {
+                            val nc = text[spanEnd]
+                            if (nc !in '\u0020'..'\u007E') break
+                            spanEnd++
+                        }
+                        buffer.writeAsciiSpanLocked(text, i, spanEnd)
+                        i = spanEnd
+                        if (i - startOffset >= LOCK_YIELD_INTERVAL_CHARS && buffer.hasQueuedLockWaiters()) {
+                            return i
+                        }
+                        continue
+                    }
                     when {
                         c == '\u001B' -> state = State.ESC
-                        c == '\u0007' -> onBell?.invoke()
-                        Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1]) -> {
+                        c == '\u0007' -> pendingBellCount++
+                        Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(text[i + 1]) -> {
                             val low = text[i + 1]
                             val codePoint = Character.toCodePoint(c, low)
-                            buffer.writeCodePoint(codePoint, highSurrogate = c, lowSurrogate = low)
+                            buffer.writeCodePointLocked(codePoint, highSurrogate = c, lowSurrogate = low)
                             i++
                         }
-                        else -> buffer.writeChar(c)
+                        else -> buffer.writeCodePointLocked(c.code)
                     }
                 }
                 State.ESC -> {
@@ -194,7 +246,11 @@ class TerminalParser(
                 }
             }
             i++
+            if (i - startOffset >= LOCK_YIELD_INTERVAL_CHARS && buffer.hasQueuedLockWaiters()) {
+                return i
+            }
         }
+        return i
     }
 
     private fun handleOscCommand(content: String) {
@@ -340,8 +396,8 @@ class TerminalParser(
             'n' -> {
                 if (csiIntCount > 0) {
                     when (csiIntParams[0]) {
-                        5 -> onResponse?.invoke("\u001B[0n")
-                        6 -> onResponse?.invoke("\u001B[${buffer.cursorY + 1};${buffer.cursorX + 1}R")
+                        5 -> pendingResponses.add("\u001B[0n")
+                        6 -> pendingResponses.add("\u001B[${buffer.cursorY + 1};${buffer.cursorX + 1}R")
                     }
                 }
             }
@@ -440,5 +496,9 @@ class TerminalParser(
         buffer.isUnderline = false
         buffer.isInverse = false
         buffer.isStrikethrough = false
+    }
+
+    private companion object {
+        private const val LOCK_YIELD_INTERVAL_CHARS = 2048
     }
 }

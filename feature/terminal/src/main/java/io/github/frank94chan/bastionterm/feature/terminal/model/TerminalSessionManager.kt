@@ -552,7 +552,7 @@ class TerminalSessionManager(
                     traceLogon("first_remote_output bytes=$len")
                 }
                 session.parser.feed(bytes, len)
-                if (len > 0 && session.id != activeSessionId) {
+                if (len > 0 && session.id != activeSessionId && !session.hasUnreadOutput) {
                     session.hasUnreadOutput = true
                 }
                 session.onOutputReceived?.invoke()

@@ -1,6 +1,8 @@
 package io.github.frank94chan.bastionterm.core.terminal
 
+import java.util.Arrays
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * 终端单元样式编码规范：
@@ -103,17 +105,158 @@ class TerminalCell(
     )
 }
 
-class TerminalLine(
-    var cells: Array<TerminalCell>,
+/**
+ * 扁平原始数组行模型（对标 Termux TerminalRow）：
+ * - 内部以 5 组紧凑原始类型数组存储整行单元，消除单个会话 ~60 万个 TerminalCell 堆对象与指针追踪；
+ * - reset() / copyFrom() 退化为 Arrays.fill / System.arraycopy 硬件块操作；
+ * - 保留兼容的 `cells` 只读属性供测试及非热路径按需构建。
+ */
+class TerminalLine private constructor(
+    columns: Int,
     var isWrapped: Boolean = false,
     val lineId: Long = nextLineId.incrementAndGet(),
     var version: Long = 1L
 ) {
+    constructor(
+        cells: Array<TerminalCell>,
+        isWrapped: Boolean = false,
+        lineId: Long = nextLineId.incrementAndGet(),
+        version: Long = 1L
+    ) : this(cells.size, isWrapped, lineId, version) {
+        for (i in cells.indices) {
+            val c = cells[i]
+            chars[i] = c.char
+            surrogates[i] = c.surrogate
+            fgColors[i] = c.fgColor
+            bgColors[i] = c.bgColor
+            styleBits[i] = packStyleBits(
+                width = c.width,
+                isBold = c.isBold,
+                isDim = c.isDim,
+                isItalic = c.isItalic,
+                isUnderline = c.isUnderline,
+                isInverse = c.isInverse,
+                isStrikethrough = c.isStrikethrough
+            )
+        }
+    }
+
+    var columnCount: Int = columns.coerceAtLeast(0)
+        private set
+
+    internal var chars: CharArray = CharArray(columnCount).apply { Arrays.fill(this, ' ') }
+    internal var surrogates: CharArray = CharArray(columnCount)
+    internal var fgColors: IntArray = IntArray(columnCount)
+    internal var bgColors: IntArray = IntArray(columnCount)
+    internal var styleBits: IntArray = IntArray(columnCount).apply { Arrays.fill(this, DEFAULT_STYLE_BITS) }
+
+    val cells: Array<TerminalCell>
+        get() = Array(columnCount) { idx -> toCell(idx) }
+
     companion object {
         private val nextLineId = AtomicLong(0L)
 
-        fun createBlank(columns: Int): TerminalLine =
-            TerminalLine(Array(columns) { TerminalCell() }, false)
+        const val STYLE_WIDTH_MASK: Int = 0x3
+        const val STYLE_BOLD: Int = 1 shl 2
+        const val STYLE_DIM: Int = 1 shl 3
+        const val STYLE_ITALIC: Int = 1 shl 4
+        const val STYLE_UNDERLINE: Int = 1 shl 5
+        const val STYLE_INVERSE: Int = 1 shl 6
+        const val STYLE_STRIKETHROUGH: Int = 1 shl 7
+        const val DEFAULT_STYLE_BITS: Int = 1 // width=1, no SGR flags
+
+        fun packStyleBits(
+            width: Int,
+            isBold: Boolean,
+            isDim: Boolean,
+            isItalic: Boolean,
+            isUnderline: Boolean,
+            isInverse: Boolean,
+            isStrikethrough: Boolean
+        ): Int {
+            var bits = width and STYLE_WIDTH_MASK
+            if (isBold) bits = bits or STYLE_BOLD
+            if (isDim) bits = bits or STYLE_DIM
+            if (isItalic) bits = bits or STYLE_ITALIC
+            if (isUnderline) bits = bits or STYLE_UNDERLINE
+            if (isInverse) bits = bits or STYLE_INVERSE
+            if (isStrikethrough) bits = bits or STYLE_STRIKETHROUGH
+            return bits
+        }
+
+        fun createBlank(columns: Int): TerminalLine = TerminalLine(columns, false)
+    }
+
+    fun getChar(col: Int): Char = chars[col]
+    fun getSurrogate(col: Int): Char = surrogates[col]
+    fun getFgColor(col: Int): Int = fgColors[col]
+    fun getBgColor(col: Int): Int = bgColors[col]
+    fun getStyleBits(col: Int): Int = styleBits[col]
+    fun getWidth(col: Int): Int = styleBits[col] and STYLE_WIDTH_MASK
+    fun isCellBold(col: Int): Boolean = (styleBits[col] and STYLE_BOLD) != 0
+    fun isCellDim(col: Int): Boolean = (styleBits[col] and STYLE_DIM) != 0
+    fun isCellItalic(col: Int): Boolean = (styleBits[col] and STYLE_ITALIC) != 0
+    fun isCellUnderline(col: Int): Boolean = (styleBits[col] and STYLE_UNDERLINE) != 0
+    fun isCellInverse(col: Int): Boolean = (styleBits[col] and STYLE_INVERSE) != 0
+    fun isCellStrikethrough(col: Int): Boolean = (styleBits[col] and STYLE_STRIKETHROUGH) != 0
+
+    internal fun setCellPacked(
+        col: Int,
+        char: Char,
+        fgColor: Int,
+        bgColor: Int,
+        packedStyle: Int,
+        surrogate: Char = '\u0000'
+    ) {
+        chars[col] = char
+        surrogates[col] = surrogate
+        fgColors[col] = fgColor
+        bgColors[col] = bgColor
+        styleBits[col] = packedStyle
+    }
+
+    internal fun resetCell(col: Int) {
+        chars[col] = ' '
+        surrogates[col] = '\u0000'
+        fgColors[col] = TerminalColorEncoding.DEFAULT
+        bgColors[col] = TerminalColorEncoding.DEFAULT
+        styleBits[col] = DEFAULT_STYLE_BITS
+    }
+
+    internal fun resetRange(fromCol: Int, toColExclusive: Int) {
+        val start = fromCol.coerceAtLeast(0)
+        val end = toColExclusive.coerceAtMost(columnCount)
+        if (start >= end) return
+        Arrays.fill(chars, start, end, ' ')
+        Arrays.fill(surrogates, start, end, '\u0000')
+        Arrays.fill(fgColors, start, end, TerminalColorEncoding.DEFAULT)
+        Arrays.fill(bgColors, start, end, TerminalColorEncoding.DEFAULT)
+        Arrays.fill(styleBits, start, end, DEFAULT_STYLE_BITS)
+    }
+
+    internal fun copyCellFrom(destCol: Int, src: TerminalLine, srcCol: Int) {
+        chars[destCol] = src.chars[srcCol]
+        surrogates[destCol] = src.surrogates[srcCol]
+        fgColors[destCol] = src.fgColors[srcCol]
+        bgColors[destCol] = src.bgColors[srcCol]
+        styleBits[destCol] = src.styleBits[srcCol]
+    }
+
+    fun toCell(col: Int): TerminalCell {
+        val bits = styleBits[col]
+        return TerminalCell(
+            char = chars[col],
+            fgColor = fgColors[col],
+            bgColor = bgColors[col],
+            isBold = (bits and STYLE_BOLD) != 0,
+            isDim = (bits and STYLE_DIM) != 0,
+            isItalic = (bits and STYLE_ITALIC) != 0,
+            isUnderline = (bits and STYLE_UNDERLINE) != 0,
+            isInverse = (bits and STYLE_INVERSE) != 0,
+            isStrikethrough = (bits and STYLE_STRIKETHROUGH) != 0,
+            width = bits and STYLE_WIDTH_MASK,
+            surrogate = surrogates[col]
+        )
     }
 
     fun markDirty() {
@@ -121,49 +264,72 @@ class TerminalLine(
     }
 
     fun reset(targetCols: Int) {
-        if (cells.size != targetCols) {
-            cells = Array(targetCols) { TerminalCell() }
+        if (columnCount != targetCols) {
+            columnCount = targetCols.coerceAtLeast(0)
+            chars = CharArray(columnCount).apply { Arrays.fill(this, ' ') }
+            surrogates = CharArray(columnCount)
+            fgColors = IntArray(columnCount)
+            bgColors = IntArray(columnCount)
+            styleBits = IntArray(columnCount).apply { Arrays.fill(this, DEFAULT_STYLE_BITS) }
         } else {
-            for (c in cells) c.reset()
+            Arrays.fill(chars, ' ')
+            Arrays.fill(surrogates, '\u0000')
+            Arrays.fill(fgColors, TerminalColorEncoding.DEFAULT)
+            Arrays.fill(bgColors, TerminalColorEncoding.DEFAULT)
+            Arrays.fill(styleBits, DEFAULT_STYLE_BITS)
         }
         isWrapped = false
         version++
     }
 
     fun copyFrom(src: TerminalLine) {
-        if (cells.size != src.cells.size) {
-            cells = Array(src.cells.size) { idx -> src.cells[idx].copy() }
+        val srcCols = src.columnCount
+        if (columnCount != srcCols) {
+            columnCount = srcCols
+            chars = src.chars.copyOf(srcCols)
+            surrogates = src.surrogates.copyOf(srcCols)
+            fgColors = src.fgColors.copyOf(srcCols)
+            bgColors = src.bgColors.copyOf(srcCols)
+            styleBits = src.styleBits.copyOf(srcCols)
         } else {
-            for (i in cells.indices) {
-                cells[i].copyFrom(src.cells[i])
-            }
+            System.arraycopy(src.chars, 0, chars, 0, srcCols)
+            System.arraycopy(src.surrogates, 0, surrogates, 0, srcCols)
+            System.arraycopy(src.fgColors, 0, fgColors, 0, srcCols)
+            System.arraycopy(src.bgColors, 0, bgColors, 0, srcCols)
+            System.arraycopy(src.styleBits, 0, styleBits, 0, srcCols)
         }
         isWrapped = src.isWrapped
         version = src.version
     }
 
-    fun copy(): TerminalLine {
-        val cloned = Array(cells.size) { idx -> cells[idx].copy() }
-        return TerminalLine(cloned, isWrapped, version = version)
+    fun copy(): TerminalLine = TerminalLine(columnCount, isWrapped, version = version).also {
+        it.copyFrom(this)
+    }
+
+    fun getTrimmedLength(): Int {
+        var lastNonSpace = columnCount - 1
+        while (lastNonSpace >= 0) {
+            val w = styleBits[lastNonSpace] and STYLE_WIDTH_MASK
+            if (w == 2) break
+            if (w == 0 && lastNonSpace > 0 && (styleBits[lastNonSpace - 1] and STYLE_WIDTH_MASK) == 2) break
+            val c = chars[lastNonSpace]
+            if (w == 1 && c != ' ' && c != '\u0000') break
+            lastNonSpace--
+        }
+        return lastNonSpace + 1
     }
 
     fun getTrimmedCells(): List<TerminalCell> {
-        var lastNonSpace = cells.size - 1
-        while (lastNonSpace >= 0) {
-            val cell = cells[lastNonSpace]
-            if (cell.width == 2) break
-            if (cell.width == 0 && lastNonSpace > 0 && cells[lastNonSpace - 1].width == 2) break
-            val c = cell.char
-            if (cell.width == 1 && c != ' ' && c != '\u0000') break
-            lastNonSpace--
-        }
-        return if (lastNonSpace < 0) emptyList() else cells.take(lastNonSpace + 1)
+        val len = getTrimmedLength()
+        if (len <= 0) return emptyList()
+        return List(len) { idx -> toCell(idx) }
     }
 }
 
 /**
  * 带行对象回收池的环形历史行缓冲区：
- * 当覆盖最旧 head 行时直接返还旧行给行池复用，避免高频刷屏产生海量 TerminalCell/Array 分配。
+ * 当覆盖最旧 head 行时直接返还旧行给行池复用，避免高频刷屏产生海量分配。
+ * 由外部 [TerminalBuffer] 持锁访问。
  */
 class CircularLineBuffer(val capacity: Int) {
     private val buffer: Array<TerminalLine?> = arrayOfNulls(capacity)
@@ -171,7 +337,6 @@ class CircularLineBuffer(val capacity: Int) {
     var size = 0
         private set
 
-    @Synchronized
     fun addReturningEvicted(line: TerminalLine): TerminalLine? {
         if (capacity <= 0) return line
         return if (size < capacity) {
@@ -187,12 +352,10 @@ class CircularLineBuffer(val capacity: Int) {
         }
     }
 
-    @Synchronized
     fun add(line: TerminalLine) {
         addReturningEvicted(line)
     }
 
-    @Synchronized
     operator fun get(index: Int): TerminalLine {
         if (index !in 0 until size) {
             throw IndexOutOfBoundsException("Index $index out of bounds for size $size")
@@ -201,7 +364,6 @@ class CircularLineBuffer(val capacity: Int) {
         return buffer[realIndex]!!
     }
 
-    @Synchronized
     fun toList(): List<TerminalLine> {
         val list = ArrayList<TerminalLine>(size)
         for (i in 0 until size) {
@@ -210,7 +372,6 @@ class CircularLineBuffer(val capacity: Int) {
         return list
     }
 
-    @Synchronized
     fun clear(): List<TerminalLine> {
         val collected = ArrayList<TerminalLine>(size)
         for (i in 0 until size) {
@@ -223,7 +384,6 @@ class CircularLineBuffer(val capacity: Int) {
         return collected
     }
 
-    @Synchronized
     fun popLast(): TerminalLine? {
         if (size <= 0) return null
         val lastIdx = (head + size - 1) % capacity
@@ -240,7 +400,7 @@ class TerminalLinePool(private val maxPoolSize: Int = 256) {
     fun obtain(columns: Int): TerminalLine {
         while (pool.isNotEmpty()) {
             val line = pool.removeLast()
-            if (line.cells.size == columns) {
+            if (line.columnCount == columns) {
                 line.reset(columns)
                 return line
             }
@@ -249,7 +409,7 @@ class TerminalLinePool(private val maxPoolSize: Int = 256) {
     }
 
     fun recycle(line: TerminalLine?, expectedColumns: Int) {
-        if (line != null && line.cells.size == expectedColumns && pool.size < maxPoolSize) {
+        if (line != null && line.columnCount == expectedColumns && pool.size < maxPoolSize) {
             pool.addLast(line)
         }
     }
@@ -261,20 +421,23 @@ class TerminalLinePool(private val maxPoolSize: Int = 256) {
 
 /**
  * 高性能字符网格缓冲区：
- * - 真行池化复用 + 单元格原地 reset()/set()
- * - 行级 version 版本号追踪，供 Canvas 正则高亮缓存精准命中
- * - 支持 DECCKM (?1h/l)、DECTCEM (?25h/l)、Bracketed Paste (?2004h/l)、DECSTBM 与全/副屏隔离
+ * - 紧凑原始数组行存储 + 真行池化复用 + Arrays.fill / System.arraycopy 块级拷贝；
+ * - ReentrantLock 可感知队列等待者（hasQueuedLockWaiters），支持 IO 分片让锁保证 UI VSync 帧快照零饥饿；
+ * - 行级 version 版本号追踪，供 Canvas 正则高亮缓存精准命中；
+ * - 支持 DECCKM (?1h/l)、DECTCEM (?25h/l)、Bracketed Paste (?2004h/l)、DECSTBM 与全/副屏隔离。
  */
 class TerminalBuffer(
     var columns: Int = 80,
     var rows: Int = 24,
     val maxScrollback: Int = 5000
 ) {
+    private val lock = ReentrantLock()
     private val scrollback = CircularLineBuffer(maxScrollback)
     private val linePool = TerminalLinePool(maxPoolSize = 512)
 
     private var primaryScreenLines = Array(rows) { TerminalLine.createBlank(columns) }
     private var alternateScreenLines = Array(rows) { TerminalLine.createBlank(columns) }
+    @Volatile
     var isAlternateBufferActive = false
         private set
 
@@ -312,9 +475,33 @@ class TerminalBuffer(
 
     var windowTitle: String? = null
 
-    @Synchronized
-    fun setAlternateBuffer(enabled: Boolean) {
-        if (isAlternateBufferActive == enabled) return
+    inline fun <T> withBufferLock(block: () -> T): T {
+        val l = bufferLock()
+        l.lock()
+        try {
+            return block()
+        } finally {
+            l.unlock()
+        }
+    }
+
+    @PublishedApi
+    internal fun bufferLock(): ReentrantLock = lock
+
+    fun hasQueuedLockWaiters(): Boolean = lock.hasQueuedThreads()
+
+    private fun packCurrentStyle(width: Int): Int = TerminalLine.packStyleBits(
+        width = width,
+        isBold = isBold,
+        isDim = isDim,
+        isItalic = isItalic,
+        isUnderline = isUnderline,
+        isInverse = isInverse,
+        isStrikethrough = isStrikethrough
+    )
+
+    fun setAlternateBuffer(enabled: Boolean) = withBufferLock {
+        if (isAlternateBufferActive == enabled) return@withBufferLock
         if (enabled) {
             savedCursorX = cursorX
             savedCursorY = cursorY
@@ -331,8 +518,7 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun setScrollMargins(top: Int, bottom: Int) {
+    fun setScrollMargins(top: Int, bottom: Int) = withBufferLock {
         val t = (top - 1).coerceIn(0, rows - 1)
         val b = (bottom - 1).coerceIn(t, rows - 1)
         scrollTop = t
@@ -341,14 +527,73 @@ class TerminalBuffer(
         cursorY = 0
     }
 
-    @Synchronized
-    fun resetScrollMargins() {
+    fun resetScrollMargins() = withBufferLock {
         scrollTop = 0
         scrollBottom = rows - 1
     }
 
-    @Synchronized
-    fun writeCodePoint(codePoint: Int, highSurrogate: Char? = null, lowSurrogate: Char? = null) {
+    /**
+     * 连续可打印 ASCII 字符批写入快路径（跳过逐字 Unicode 查表、逐字锁重入与逐字 dirty 递增）。
+     * 调用方需位于单线程解析路径或已持有 [withBufferLock]。
+     */
+    internal fun writeAsciiSpanLocked(text: String, start: Int, end: Int) {
+        if (start >= end) return
+        val packedStyle = packCurrentStyle(width = 1)
+        val fg = currentFgColor
+        val bg = currentBgColor
+        var pos = start
+        while (pos < end) {
+            if (cursorX >= columns) {
+                if (cursorY < rows) {
+                    val cur = screenLines[cursorY]
+                    cur.isWrapped = true
+                    cur.markDirty()
+                }
+                lineFeed()
+            }
+            if (cursorY >= rows || cursorX >= columns) {
+                break
+            }
+            val line = screenLines[cursorY]
+            val available = columns - cursorX
+            val chunkLen = minOf(available, end - pos)
+            val startCol = cursorX
+            val endCol = startCol + chunkLen
+
+            if (line.getWidth(startCol) == 0 && startCol > 0) {
+                line.resetCell(startCol - 1)
+            }
+            val lastWrittenCol = endCol - 1
+            if (line.getWidth(lastWrittenCol) == 2 && lastWrittenCol + 1 < columns) {
+                line.resetCell(lastWrittenCol + 1)
+            }
+
+            val lineChars = line.chars
+            val lineSurr = line.surrogates
+            val lineFg = line.fgColors
+            val lineBg = line.bgColors
+            val lineStyles = line.styleBits
+            var col = startCol
+            var srcIdx = pos
+            while (col < endCol) {
+                lineChars[col] = text[srcIdx++]
+                lineSurr[col] = '\u0000'
+                lineFg[col] = fg
+                lineBg[col] = bg
+                lineStyles[col] = packedStyle
+                col++
+            }
+            line.markDirty()
+            cursorX = endCol
+            pos += chunkLen
+        }
+    }
+
+    fun writeCodePoint(codePoint: Int, highSurrogate: Char? = null, lowSurrogate: Char? = null) = withBufferLock {
+        writeCodePointLocked(codePoint, highSurrogate, lowSurrogate)
+    }
+
+    internal fun writeCodePointLocked(codePoint: Int, highSurrogate: Char? = null, lowSurrogate: Char? = null) {
         val charWidth = UnicodeWidth.getCharWidth(codePoint)
         when (charWidth) {
             0 -> {
@@ -364,7 +609,7 @@ class TerminalBuffer(
                     '\b' -> {
                         if (cursorX > 0) {
                             cursorX--
-                            if (cursorY < rows && cursorX > 0 && screenLines[cursorY].cells[cursorX].width == 0) {
+                            if (cursorY < rows && cursorX > 0 && screenLines[cursorY].getWidth(cursorX) == 0) {
                                 cursorX--
                             }
                         }
@@ -385,24 +630,19 @@ class TerminalBuffer(
                 }
                 if (cursorY < rows && cursorX < columns) {
                     val line = screenLines[cursorY]
-                    if (line.cells[cursorX].width == 0 && cursorX > 0) {
-                        line.cells[cursorX - 1].reset()
+                    if (line.getWidth(cursorX) == 0 && cursorX > 0) {
+                        line.resetCell(cursorX - 1)
                     }
-                    if (line.cells[cursorX].width == 2 && cursorX + 1 < columns) {
-                        line.cells[cursorX + 1].reset()
+                    if (line.getWidth(cursorX) == 2 && cursorX + 1 < columns) {
+                        line.resetCell(cursorX + 1)
                     }
                     val ch = highSurrogate ?: codePoint.toChar()
-                    line.cells[cursorX].set(
+                    line.setCellPacked(
+                        col = cursorX,
                         char = ch,
                         fgColor = currentFgColor,
                         bgColor = currentBgColor,
-                        isBold = isBold,
-                        isDim = isDim,
-                        isItalic = isItalic,
-                        isUnderline = isUnderline,
-                        isInverse = isInverse,
-                        isStrikethrough = isStrikethrough,
-                        width = 1,
+                        packedStyle = packCurrentStyle(width = 1),
                         surrogate = lowSurrogate ?: '\u0000'
                     )
                     line.markDirty()
@@ -412,7 +652,7 @@ class TerminalBuffer(
             2 -> {
                 if (cursorX >= columns - 1) {
                     if (cursorX == columns - 1 && cursorY < rows) {
-                        screenLines[cursorY].cells[cursorX].reset()
+                        screenLines[cursorY].resetCell(cursorX)
                     }
                     if (cursorY < rows) {
                         screenLines[cursorY].isWrapped = true
@@ -422,39 +662,29 @@ class TerminalBuffer(
                 }
                 if (cursorY < rows && cursorX < columns - 1) {
                     val line = screenLines[cursorY]
-                    if (line.cells[cursorX].width == 0 && cursorX > 0) {
-                        line.cells[cursorX - 1].reset()
+                    if (line.getWidth(cursorX) == 0 && cursorX > 0) {
+                        line.resetCell(cursorX - 1)
                     }
-                    if (line.cells[cursorX].width == 2 && cursorX + 1 < columns) {
-                        line.cells[cursorX + 1].reset()
+                    if (line.getWidth(cursorX) == 2 && cursorX + 1 < columns) {
+                        line.resetCell(cursorX + 1)
                     }
                     val ch = highSurrogate ?: codePoint.toChar()
                     val surr = lowSurrogate ?: '\u0000'
 
-                    line.cells[cursorX].set(
+                    line.setCellPacked(
+                        col = cursorX,
                         char = ch,
                         fgColor = currentFgColor,
                         bgColor = currentBgColor,
-                        isBold = isBold,
-                        isDim = isDim,
-                        isItalic = isItalic,
-                        isUnderline = isUnderline,
-                        isInverse = isInverse,
-                        isStrikethrough = isStrikethrough,
-                        width = 2,
+                        packedStyle = packCurrentStyle(width = 2),
                         surrogate = surr
                     )
-                    line.cells[cursorX + 1].set(
+                    line.setCellPacked(
+                        col = cursorX + 1,
                         char = ' ',
                         fgColor = currentFgColor,
                         bgColor = currentBgColor,
-                        isBold = isBold,
-                        isDim = isDim,
-                        isItalic = isItalic,
-                        isUnderline = isUnderline,
-                        isInverse = isInverse,
-                        isStrikethrough = isStrikethrough,
-                        width = 0,
+                        packedStyle = packCurrentStyle(width = 0),
                         surrogate = '\u0000'
                     )
                     line.markDirty()
@@ -464,12 +694,11 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun writeChar(c: Char) {
-        writeCodePoint(c.code)
+    fun writeChar(c: Char) = withBufferLock {
+        writeCodePointLocked(c.code)
     }
 
-    private fun lineFeed() {
+    internal fun lineFeed() {
         cursorX = 0
         if (cursorY < scrollBottom) {
             cursorY++
@@ -516,8 +745,7 @@ class TerminalBuffer(
         screenLines[scrollTop] = bottomLine
     }
 
-    @Synchronized
-    fun reverseIndex() {
+    fun reverseIndex() = withBufferLock {
         if (cursorY == scrollTop) {
             scrollDownRegion()
         } else if (cursorY > 0) {
@@ -525,20 +753,17 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun scrollUp(lines: Int) {
+    fun scrollUp(lines: Int) = withBufferLock {
         val c = lines.coerceIn(1, rows)
         repeat(c) { scrollUpRegion() }
     }
 
-    @Synchronized
-    fun scrollDown(lines: Int) {
+    fun scrollDown(lines: Int) = withBufferLock {
         val c = lines.coerceIn(1, rows)
         repeat(c) { scrollDownRegion() }
     }
 
-    @Synchronized
-    fun clearScreen() {
+    fun clearScreen() = withBufferLock {
         for (i in 0 until rows) {
             screenLines[i].reset(columns)
         }
@@ -546,8 +771,7 @@ class TerminalBuffer(
         cursorY = 0
     }
 
-    @Synchronized
-    fun saveCursor() {
+    fun saveCursor() = withBufferLock {
         if (isAlternateBufferActive) {
             altSavedCursorX = cursorX
             altSavedCursorY = cursorY
@@ -557,8 +781,7 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun restoreCursor() {
+    fun restoreCursor() = withBufferLock {
         if (isAlternateBufferActive) {
             cursorX = altSavedCursorX.coerceIn(0, columns - 1)
             cursorY = altSavedCursorY.coerceIn(0, rows - 1)
@@ -568,17 +791,15 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun setCursor(x: Int, y: Int) {
+    fun setCursor(x: Int, y: Int) = withBufferLock {
         cursorX = x.coerceIn(0, columns - 1)
         cursorY = y.coerceIn(0, rows - 1)
     }
 
-    @Synchronized
-    fun eraseInDisplay(mode: Int) {
+    fun eraseInDisplay(mode: Int) = withBufferLock {
         when (mode) {
             0 -> {
-                eraseInLine(0)
+                eraseInLineLocked(0)
                 for (y in (cursorY + 1) until rows) {
                     screenLines[y].reset(columns)
                 }
@@ -587,72 +808,74 @@ class TerminalBuffer(
                 for (y in 0 until cursorY) {
                     screenLines[y].reset(columns)
                 }
-                eraseInLine(1)
+                eraseInLineLocked(1)
             }
             2, 3 -> {
-                clearScreen()
+                for (i in 0 until rows) {
+                    screenLines[i].reset(columns)
+                }
+                cursorX = 0
+                cursorY = 0
             }
         }
     }
 
-    @Synchronized
-    fun eraseInLine(mode: Int) {
+    fun eraseInLine(mode: Int) = withBufferLock {
+        eraseInLineLocked(mode)
+    }
+
+    private fun eraseInLineLocked(mode: Int) {
         if (cursorY < 0 || cursorY >= rows) return
         val line = screenLines[cursorY]
-        val cells = line.cells
         when (mode) {
-            0 -> for (x in cursorX until columns) cells[x].reset()
-            1 -> for (x in 0..cursorX.coerceAtMost(columns - 1)) cells[x].reset()
-            2 -> for (x in 0 until columns) cells[x].reset()
+            0 -> line.resetRange(cursorX, columns)
+            1 -> line.resetRange(0, (cursorX + 1).coerceAtMost(columns))
+            2 -> line.resetRange(0, columns)
         }
         line.markDirty()
     }
 
-    @Synchronized
-    fun deleteCharacters(count: Int) {
-        if (cursorY < 0 || cursorY >= rows || cursorX >= columns) return
+    fun deleteCharacters(count: Int) = withBufferLock {
+        if (cursorY < 0 || cursorY >= rows || cursorX >= columns) return@withBufferLock
         val line = screenLines[cursorY]
-        val cells = line.cells
         val c = count.coerceAtLeast(1)
-        for (x in cursorX until columns) {
-            if (x + c < columns) {
-                cells[x].copyFrom(cells[x + c])
-            } else {
-                cells[x].reset()
-            }
+        val remaining = (columns - cursorX - c).coerceAtLeast(0)
+        if (remaining > 0) {
+            System.arraycopy(line.chars, cursorX + c, line.chars, cursorX, remaining)
+            System.arraycopy(line.surrogates, cursorX + c, line.surrogates, cursorX, remaining)
+            System.arraycopy(line.fgColors, cursorX + c, line.fgColors, cursorX, remaining)
+            System.arraycopy(line.bgColors, cursorX + c, line.bgColors, cursorX, remaining)
+            System.arraycopy(line.styleBits, cursorX + c, line.styleBits, cursorX, remaining)
         }
+        line.resetRange(cursorX + remaining, columns)
         line.markDirty()
     }
 
-    @Synchronized
-    fun eraseCharacters(count: Int) {
-        if (cursorY < 0 || cursorY >= rows) return
+    fun eraseCharacters(count: Int) = withBufferLock {
+        if (cursorY < 0 || cursorY >= rows) return@withBufferLock
         val line = screenLines[cursorY]
-        val cells = line.cells
         val end = (cursorX + count).coerceAtMost(columns)
-        for (x in cursorX until end) {
-            cells[x].reset()
-        }
+        line.resetRange(cursorX, end)
         line.markDirty()
     }
 
-    @Synchronized
-    fun insertBlankCharacters(count: Int) {
-        if (cursorY < 0 || cursorY >= rows || cursorX >= columns) return
+    fun insertBlankCharacters(count: Int) = withBufferLock {
+        if (cursorY < 0 || cursorY >= rows || cursorX >= columns) return@withBufferLock
         val line = screenLines[cursorY]
-        val cells = line.cells
         val c = count.coerceAtLeast(1)
-        for (x in columns - 1 downTo cursorX + c) {
-            cells[x].copyFrom(cells[x - c])
+        val moveLen = (columns - cursorX - c).coerceAtLeast(0)
+        if (moveLen > 0) {
+            System.arraycopy(line.chars, cursorX, line.chars, cursorX + c, moveLen)
+            System.arraycopy(line.surrogates, cursorX, line.surrogates, cursorX + c, moveLen)
+            System.arraycopy(line.fgColors, cursorX, line.fgColors, cursorX + c, moveLen)
+            System.arraycopy(line.bgColors, cursorX, line.bgColors, cursorX + c, moveLen)
+            System.arraycopy(line.styleBits, cursorX, line.styleBits, cursorX + c, moveLen)
         }
-        for (x in cursorX until (cursorX + c).coerceAtMost(columns)) {
-            cells[x].reset()
-        }
+        line.resetRange(cursorX, (cursorX + c).coerceAtMost(columns))
         line.markDirty()
     }
 
-    @Synchronized
-    fun insertLines(count: Int) {
+    fun insertLines(count: Int) = withBufferLock {
         val bottom = scrollBottom
         val c = count.coerceAtLeast(1).coerceAtMost(bottom - cursorY + 1)
         for (y in bottom downTo cursorY + c) {
@@ -665,8 +888,7 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun deleteLines(count: Int) {
+    fun deleteLines(count: Int) = withBufferLock {
         val bottom = scrollBottom
         val c = count.coerceAtLeast(1).coerceAtMost(bottom - cursorY + 1)
         for (y in cursorY..bottom - c) {
@@ -679,14 +901,15 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun getScrollbackSize(): Int = scrollback.size
+    fun getScrollbackSize(): Int = withBufferLock { scrollback.size }
 
-    @Synchronized
-    fun getTotalLineCount(): Int = scrollback.size + rows
+    fun getTotalLineCount(): Int = withBufferLock { scrollback.size + rows }
 
-    @Synchronized
-    fun getLine(index: Int): TerminalLine? {
+    fun getLine(index: Int): TerminalLine? = withBufferLock {
+        getLineLocked(index)
+    }
+
+    private fun getLineLocked(index: Int): TerminalLine? {
         val sbSize = scrollback.size
         return if (index < sbSize) {
             if (index >= 0) scrollback[index] else null
@@ -696,47 +919,55 @@ class TerminalBuffer(
         }
     }
 
-    @Synchronized
-    fun getLineText(lineIndex: Int): String {
-        val line = getLine(lineIndex) ?: return ""
-        val sb = StringBuilder()
-        val trimmed = line.getTrimmedCells()
-        for (cell in trimmed) {
-            if (cell.width == 0) continue
-            sb.append(cell.char)
-            if (cell.surrogate != '\u0000') {
-                sb.append(cell.surrogate)
+    fun getLineText(lineIndex: Int): String = withBufferLock {
+        getLineTextLocked(lineIndex)
+    }
+
+    private fun getLineTextLocked(lineIndex: Int): String {
+        val line = getLineLocked(lineIndex) ?: return ""
+        val trimmedLen = line.getTrimmedLength()
+        if (trimmedLen <= 0) return ""
+        val sb = StringBuilder(trimmedLen)
+        val chars = line.chars
+        val surr = line.surrogates
+        for (col in 0 until trimmedLen) {
+            if (line.getWidth(col) == 0) continue
+            sb.append(chars[col])
+            val s = surr[col]
+            if (s != '\u0000') {
+                sb.append(s)
             }
         }
         return sb.toString()
     }
 
-    @Synchronized
-    fun getAllText(trimTrailingBlankLines: Boolean = true): String {
-        val total = getTotalLineCount()
+    fun getAllText(trimTrailingBlankLines: Boolean = true): String = withBufferLock {
+        val total = scrollback.size + rows
         val sb = StringBuilder()
         var lastNonEmpty = total - 1
         if (trimTrailingBlankLines) {
             while (lastNonEmpty >= 0) {
-                if (getLineText(lastNonEmpty).isNotBlank()) break
+                val line = getLineLocked(lastNonEmpty)
+                if (line != null && line.getTrimmedLength() > 0 && getLineTextLocked(lastNonEmpty).isNotBlank()) {
+                    break
+                }
                 lastNonEmpty--
             }
         }
         val limit = if (trimTrailingBlankLines) (lastNonEmpty + 1).coerceAtLeast(0) else total
         for (i in 0 until limit) {
-            sb.append(getLineText(i))
+            sb.append(getLineTextLocked(i))
             if (i < limit - 1) {
-                val line = getLine(i)
+                val line = getLineLocked(i)
                 if (line?.isWrapped != true) {
                     sb.append("\n")
                 }
             }
         }
-        return sb.toString()
+        sb.toString()
     }
 
-    @Synchronized
-    fun getSelectedText(startLine: Int, startCol: Int, endLine: Int, endCol: Int): String {
+    fun getSelectedText(startLine: Int, startCol: Int, endLine: Int, endCol: Int): String = withBufferLock {
         var sL = startLine
         var sC = startCol
         var eL = endLine
@@ -749,25 +980,25 @@ class TerminalBuffer(
             eC = startCol
         }
 
-        val total = getTotalLineCount()
+        val total = scrollback.size + rows
         val clampedStartLine = sL.coerceIn(0, (total - 1).coerceAtLeast(0))
         val clampedEndLine = eL.coerceIn(0, (total - 1).coerceAtLeast(0))
         val sb = StringBuilder()
 
         for (l in clampedStartLine..clampedEndLine) {
-            val line = getLine(l) ?: continue
-            val cells = line.cells
-            val colStart = if (l == clampedStartLine) sC.coerceIn(0, cells.size - 1) else 0
-            val colEnd = if (l == clampedEndLine) eC.coerceIn(0, cells.size - 1) else cells.size - 1
+            val line = getLineLocked(l) ?: continue
+            val cols = line.columnCount
+            if (cols <= 0) continue
+            val colStart = if (l == clampedStartLine) sC.coerceIn(0, cols - 1) else 0
+            val colEnd = if (l == clampedEndLine) eC.coerceIn(0, cols - 1) else cols - 1
 
             for (c in colStart..colEnd) {
-                if (c in cells.indices) {
-                    val cell = cells[c]
-                    if (cell.width != 0) {
-                        sb.append(if (cell.char == '\u0000') ' ' else cell.char)
-                        if (cell.surrogate != '\u0000') {
-                            sb.append(cell.surrogate)
-                        }
+                if (line.getWidth(c) != 0) {
+                    val ch = line.chars[c]
+                    sb.append(if (ch == '\u0000') ' ' else ch)
+                    val s = line.surrogates[c]
+                    if (s != '\u0000') {
+                        sb.append(s)
                     }
                 }
             }
@@ -775,52 +1006,109 @@ class TerminalBuffer(
                 sb.append("\n")
             }
         }
-        return sb.toString()
+        sb.toString()
     }
 
-    @Synchronized
-    fun getAllLines(): List<TerminalLine> {
+    data class SearchLineSnapshot(
+        val lineIndex: Int,
+        val text: String,
+        val colMap: IntArray,
+        val colEndMap: IntArray,
+        val charCount: Int,
+        val cols: Int
+    )
+
+    /**
+     * 轻量级终端搜索文本抽取：仅读取有内容行，避免 [getAllLines] 对最多 5,000+ 行做全对象深拷贝触发 GC 卡顿。
+     */
+    fun snapshotNonBlankSearchLines(): List<SearchLineSnapshot> = withBufferLock {
+        val sbSize = scrollback.size
+        val total = sbSize + rows
+        val results = ArrayList<SearchLineSnapshot>()
+        val sb = StringBuilder(columns)
+        for (lineIdx in 0 until total) {
+            val line = if (lineIdx < sbSize) {
+                scrollback[lineIdx]
+            } else {
+                screenLines[lineIdx - sbSize]
+            }
+            val cols = line.columnCount
+            if (cols <= 0 || line.getTrimmedLength() <= 0) continue
+
+            sb.setLength(0)
+            val colMap = IntArray(cols)
+            val colEndMap = IntArray(cols)
+            var charCount = 0
+            val lineChars = line.chars
+            val lineStyles = line.styleBits
+            for (col in 0 until cols) {
+                val width = lineStyles[col] and TerminalLine.STYLE_WIDTH_MASK
+                if (width != 0) {
+                    colMap[charCount] = col
+                    colEndMap[charCount] = (col + (if (width == 2) 2 else 1)).coerceAtMost(cols)
+                    charCount++
+                    val c = lineChars[col]
+                    sb.append(if (c == '\u0000') ' ' else c)
+                }
+            }
+            val text = sb.toString()
+            if (text.isNotBlank()) {
+                results.add(
+                    SearchLineSnapshot(
+                        lineIndex = lineIdx,
+                        text = text,
+                        colMap = colMap,
+                        colEndMap = colEndMap,
+                        charCount = charCount,
+                        cols = cols
+                    )
+                )
+            }
+        }
+        results
+    }
+
+    fun getAllLines(): List<TerminalLine> = withBufferLock {
         val list = ArrayList<TerminalLine>(scrollback.size + rows)
         list.addAll(scrollback.toList())
         for (i in 0 until rows) {
             list.add(screenLines[i].copy())
         }
-        return list
+        list
     }
 
-    @Synchronized
-    fun getWordBounds(lineIndex: Int, colIndex: Int): Pair<Int, Int> {
-        val total = getTotalLineCount()
-        if (lineIndex !in 0 until total) return Pair(colIndex, colIndex)
-        val line = getLine(lineIndex) ?: return Pair(colIndex, colIndex)
-        val cells = line.cells
-        if (colIndex !in cells.indices) return Pair(0, 0)
+    fun getWordBounds(lineIndex: Int, colIndex: Int): Pair<Int, Int> = withBufferLock {
+        val total = scrollback.size + rows
+        if (lineIndex !in 0 until total) return@withBufferLock Pair(colIndex, colIndex)
+        val line = getLineLocked(lineIndex) ?: return@withBufferLock Pair(colIndex, colIndex)
+        val cols = line.columnCount
+        if (colIndex !in 0 until cols) return@withBufferLock Pair(0, 0)
 
         fun isWordChar(c: Char): Boolean {
             return c.isLetterOrDigit() || c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '@'
         }
 
-        val targetChar = cells[colIndex].char
-        if (!isWordChar(targetChar)) {
-            return Pair(colIndex, colIndex)
+        val chars = line.chars
+        if (!isWordChar(chars[colIndex])) {
+            return@withBufferLock Pair(colIndex, colIndex)
         }
 
         var start = colIndex
-        while (start > 0 && isWordChar(cells[start - 1].char)) {
+        while (start > 0 && isWordChar(chars[start - 1])) {
             start--
         }
 
         var end = colIndex
-        while (end < cells.size - 1 && isWordChar(cells[end + 1].char)) {
+        while (end < cols - 1 && isWordChar(chars[end + 1])) {
             end++
         }
 
-        return Pair(start, end)
+        Pair(start, end)
     }
 
     /**
      * 无堆分配视口快照拷贝：UI 渲染线程通过复用 destSlots 容器获取线程安全的可见行镜像；
-     * 仅当某行 lineId 或 version 发生变化时才原地复制单元格字段，稳态 0 内存分配。
+     * 仅当某行 lineId 或 version 发生变化时才通过 System.arraycopy 原地同步原始数组，稳态 0 堆对象分配。
      */
     data class ViewportSnapshotState(
         val rows: MutableList<TerminalLine> = ArrayList(),
@@ -835,12 +1123,11 @@ class TerminalBuffer(
         var startGlobalIndex: Int = 0
     )
 
-    @Synchronized
     fun snapshotViewport(
         scrollOffset: Int,
         dest: ViewportSnapshotState,
         extraTopRows: Int = 0
-    ) {
+    ) = withBufferLock {
         val sbSize = scrollback.size
         val clampedOffset = if (isAlternateBufferActive) 0 else scrollOffset.coerceIn(0, sbSize)
         val baseStartIndex = (sbSize - clampedOffset).coerceIn(0, sbSize)
@@ -869,13 +1156,13 @@ class TerminalBuffer(
             }
             val slot = dest.rows[i]
             if (srcLine == null) {
-                if (dest.sourceLineIds[i] != -1L || slot.cells.size != columns) {
+                if (dest.sourceLineIds[i] != -1L || slot.columnCount != columns) {
                     slot.reset(columns)
                     dest.sourceLineIds[i] = -1L
                 }
             } else {
                 val cachedId = dest.sourceLineIds[i]
-                if (cachedId != srcLine.lineId || slot.version != srcLine.version || slot.cells.size != srcLine.cells.size) {
+                if (cachedId != srcLine.lineId || slot.version != srcLine.version || slot.columnCount != srcLine.columnCount) {
                     slot.copyFrom(srcLine)
                     dest.sourceLineIds[i] = srcLine.lineId
                 }
@@ -892,8 +1179,7 @@ class TerminalBuffer(
         dest.startGlobalIndex = startIndex
     }
 
-    @Synchronized
-    fun getVisibleRows(scrollOffset: Int = 0): List<Array<TerminalCell>> {
+    fun getVisibleRows(scrollOffset: Int = 0): List<Array<TerminalCell>> = withBufferLock {
         val scrollbackSize = scrollback.size
         val clampedOffset = scrollOffset.coerceIn(0, scrollbackSize)
         val startIndex = (scrollbackSize - clampedOffset).coerceIn(0, scrollbackSize)
@@ -902,31 +1188,34 @@ class TerminalBuffer(
         for (i in 0 until rows) {
             val globalIdx = startIndex + i
             if (globalIdx < scrollbackSize) {
-                result.add(scrollback[globalIdx].copy().cells)
+                result.add(scrollback[globalIdx].cells)
             } else {
                 val screenIdx = globalIdx - scrollbackSize
                 if (screenIdx in 0 until rows) {
-                    result.add(screenLines[screenIdx].copy().cells)
+                    result.add(screenLines[screenIdx].cells)
                 } else {
                     result.add(Array(columns) { TerminalCell() })
                 }
             }
         }
-        return result
+        result
     }
 
-    @Synchronized
-    fun resize(newCols: Int, newRows: Int) {
-        if (newCols <= 0 || newRows <= 0) return
-        if (newCols == columns && newRows == rows) return
+    fun resize(newCols: Int, newRows: Int) = withBufferLock {
+        if (newCols <= 0 || newRows <= 0) return@withBufferLock
+        if (newCols == columns && newRows == rows) return@withBufferLock
         linePool.clear()
 
         if (isAlternateBufferActive) {
             val newAlt = Array(newRows) { r ->
                 if (r < rows) {
-                    val oldCells = alternateScreenLines[r].cells
-                    val newCells = Array(newCols) { c -> if (c < columns) oldCells[c].copy() else TerminalCell() }
-                    TerminalLine(newCells, alternateScreenLines[r].isWrapped)
+                    val oldLine = alternateScreenLines[r]
+                    val newLine = TerminalLine.createBlank(newCols).apply { isWrapped = oldLine.isWrapped }
+                    val copyCols = minOf(columns, newCols)
+                    for (c in 0 until copyCols) {
+                        newLine.copyCellFrom(c, oldLine, c)
+                    }
+                    newLine
                 } else {
                     TerminalLine.createBlank(newCols)
                 }
@@ -936,18 +1225,19 @@ class TerminalBuffer(
             this.alternateScreenLines = newAlt
             this.cursorX = cursorX.coerceIn(0, newCols - 1)
             this.cursorY = cursorY.coerceIn(0, newRows - 1)
-            resetScrollMargins()
-            return
+            scrollTop = 0
+            scrollBottom = rows - 1
+            return@withBufferLock
         }
 
         if (newCols == columns) {
             resizeVerticalPrimary(newRows)
-            return
+            return@withBufferLock
         }
 
         var lastActiveScreenRow = screenLines.size - 1
         while (lastActiveScreenRow > cursorY && lastActiveScreenRow >= 0) {
-            if (screenLines[lastActiveScreenRow].getTrimmedCells().isNotEmpty()) break
+            if (screenLines[lastActiveScreenRow].getTrimmedLength() > 0) break
             lastActiveScreenRow--
         }
         val activeScreenLines = if (lastActiveScreenRow >= 0) {
@@ -960,13 +1250,14 @@ class TerminalBuffer(
         allPhysicalLines.addAll(scrollback.toList())
         allPhysicalLines.addAll(activeScreenLines)
 
-        val logicalLines = ArrayList<List<TerminalCell>>()
-        var currentLogical = ArrayList<TerminalCell>()
+        data class LogicalSpan(val line: TerminalLine, val length: Int)
+        val logicalLines = ArrayList<List<LogicalSpan>>()
+        var currentLogical = ArrayList<LogicalSpan>()
 
         for (line in allPhysicalLines) {
-            val trimmed = line.getTrimmedCells()
-            if (trimmed.isNotEmpty()) {
-                currentLogical.addAll(trimmed)
+            val trimmedLen = line.getTrimmedLength()
+            if (trimmedLen > 0) {
+                currentLogical.add(LogicalSpan(line, trimmedLen))
             }
             if (!line.isWrapped) {
                 logicalLines.add(currentLogical)
@@ -978,55 +1269,87 @@ class TerminalBuffer(
         }
 
         val newPhysicalLines = ArrayList<TerminalLine>()
-        for (logLine in logicalLines) {
-            if (logLine.isEmpty()) {
+        for (logSpans in logicalLines) {
+            val totalCells = logSpans.sumOf { it.length }
+            if (totalCells == 0) {
                 newPhysicalLines.add(TerminalLine.createBlank(newCols))
-            } else {
-                var offset = 0
-                while (offset < logLine.size) {
-                    var col = 0
-                    val rowCells = Array(newCols) { TerminalCell() }
-                    while (col < newCols && offset < logLine.size) {
-                        val cell = logLine[offset]
-                        if (cell.width == 2) {
-                            if (col == newCols - 1) {
-                                break
-                            }
-                            rowCells[col] = cell.copy()
-                            col++
-                            offset++
-                            if (offset < logLine.size && logLine[offset].width == 0) {
-                                rowCells[col] = logLine[offset].copy()
-                                col++
-                                offset++
-                            } else {
-                                rowCells[col] = TerminalCell(
-                                    char = ' ',
-                                    fgColor = cell.fgColor,
-                                    bgColor = cell.bgColor,
-                                    isBold = cell.isBold,
-                                    isDim = cell.isDim,
-                                    isItalic = cell.isItalic,
-                                    isUnderline = cell.isUnderline,
-                                    isInverse = cell.isInverse,
-                                    isStrikethrough = cell.isStrikethrough,
-                                    width = 0
-                                )
-                                col++
-                            }
-                        } else if (cell.width == 0) {
-                            rowCells[col] = TerminalCell()
-                            col++
-                            offset++
-                        } else {
-                            rowCells[col] = cell.copy()
-                            col++
-                            offset++
-                        }
-                    }
-                    val isWrapped = (offset < logLine.size)
-                    newPhysicalLines.add(TerminalLine(rowCells, isWrapped))
+                continue
+            }
+
+            var spanIdx = 0
+            var cellOffset = 0
+            var destLine = TerminalLine.createBlank(newCols)
+            var col = 0
+
+            while (spanIdx < logSpans.size) {
+                val span = logSpans[spanIdx]
+                if (cellOffset >= span.length) {
+                    spanIdx++
+                    cellOffset = 0
+                    continue
                 }
+                val srcLine = span.line
+                val w = srcLine.getWidth(cellOffset)
+                if (w == 2) {
+                    if (col >= newCols - 1 && col > 0) {
+                        destLine.isWrapped = true
+                        newPhysicalLines.add(destLine)
+                        destLine = TerminalLine.createBlank(newCols)
+                        col = 0
+                    }
+                    if (newCols == 1) {
+                        destLine.resetCell(col)
+                        col++
+                        cellOffset++
+                        if (cellOffset < span.length && srcLine.getWidth(cellOffset) == 0) {
+                            cellOffset++
+                        }
+                    } else {
+                        destLine.copyCellFrom(col, srcLine, cellOffset)
+                        col++
+                        cellOffset++
+                        if (cellOffset < span.length && srcLine.getWidth(cellOffset) == 0) {
+                            destLine.copyCellFrom(col, srcLine, cellOffset)
+                            cellOffset++
+                        } else {
+                            val trailStyle = (srcLine.getStyleBits(cellOffset - 1) and TerminalLine.STYLE_WIDTH_MASK.inv())
+                            destLine.setCellPacked(
+                                col = col,
+                                char = ' ',
+                                fgColor = srcLine.getFgColor(cellOffset - 1),
+                                bgColor = srcLine.getBgColor(cellOffset - 1),
+                                packedStyle = trailStyle,
+                                surrogate = '\u0000'
+                            )
+                        }
+                        col++
+                    }
+                } else if (w == 0) {
+                    destLine.resetCell(col)
+                    col++
+                    cellOffset++
+                } else {
+                    destLine.copyCellFrom(col, srcLine, cellOffset)
+                    col++
+                    cellOffset++
+                }
+
+                if (col >= newCols) {
+                    val hasMore = (cellOffset < span.length) || (spanIdx + 1 < logSpans.size)
+                    destLine.isWrapped = hasMore
+                    newPhysicalLines.add(destLine)
+                    if (hasMore) {
+                        destLine = TerminalLine.createBlank(newCols)
+                        col = 0
+                    } else {
+                        col = -1
+                        break
+                    }
+                }
+            }
+            if (col in 0 until newCols) {
+                destLine.isWrapped = false
+                newPhysicalLines.add(destLine)
             }
         }
 
@@ -1053,12 +1376,13 @@ class TerminalBuffer(
         this.columns = newCols
         this.rows = newRows
         this.primaryScreenLines = newScreen
-        resetScrollMargins()
+        scrollTop = 0
+        scrollBottom = rows - 1
 
         val activeLineIdx = (totalLines - 1).coerceAtLeast(0)
         if (activeLineIdx < totalLines) {
-            val activeTrimmed = newPhysicalLines[activeLineIdx].getTrimmedCells()
-            this.cursorX = activeTrimmed.size.coerceIn(0, newCols - 1)
+            val activeLen = newPhysicalLines[activeLineIdx].getTrimmedLength()
+            this.cursorX = activeLen.coerceIn(0, newCols - 1)
             this.cursorY = (totalLines - 1 - screenStart).coerceIn(0, newRows - 1)
         } else {
             this.cursorX = 0
@@ -1074,7 +1398,7 @@ class TerminalBuffer(
         if (newRows < rows) {
             var lastActiveRow = rows - 1
             while (lastActiveRow > cursorY && lastActiveRow >= 0) {
-                if (primaryScreenLines[lastActiveRow].getTrimmedCells().isNotEmpty()) break
+                if (primaryScreenLines[lastActiveRow].getTrimmedLength() > 0) break
                 lastActiveRow--
             }
             val usedRows = (lastActiveRow + 1).coerceAtLeast(1)
@@ -1110,6 +1434,7 @@ class TerminalBuffer(
             this.cursorY = (cursorY + pullCount).coerceIn(0, newRows - 1)
         }
         this.cursorX = cursorX.coerceIn(0, columns - 1)
-        resetScrollMargins()
+        scrollTop = 0
+        scrollBottom = rows - 1
     }
 }

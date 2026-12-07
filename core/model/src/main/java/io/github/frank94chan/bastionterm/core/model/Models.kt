@@ -271,7 +271,7 @@ object ExtraKeyDefaults {
 
     val allKnownKeys: List<ExtraKeyDef> = listOf(
         // 功能键
-        ExtraKeyDef("KEYBOARD", "软键盘", "唤起/隐藏系统软键盘", ExtraKeyCategory.FUNCTION),
+        ExtraKeyDef("KEYBOARD", "键盘/EN", "单击唤起或隐藏软键盘，长按切换 EN/中英模式", ExtraKeyCategory.FUNCTION),
         ExtraKeyDef("BUFFER_EDITOR", "全量编辑器", "提取终端缓冲区文本至沉浸式编辑器", ExtraKeyCategory.FUNCTION),
         ExtraKeyDef("SNIPPETS", "代码片段", "快捷执行/插入代码片段 (</>)", ExtraKeyCategory.FUNCTION),
         ExtraKeyDef("BATCH_COMMAND", "批量发送", "向多台已连接主机批量发送命令", ExtraKeyCategory.FUNCTION),
