@@ -170,10 +170,11 @@ class TerminalView @JvmOverloads constructor(
             }
         }
 
-    // IME 输入模式与修饰键联动状态（默认纯英文直出键盘，可切换至中/EN 全语种输入法）
+    // IME 输入模式与修饰键联动状态（默认 TYPE_NULL 纯英文无联想直出，可切换至中/EN 全语种输入法）
     var forceAsciiInput: Boolean = true
         set(value) {
             if (field != value) {
+                activeInputConnection?.flushPendingComposing()
                 field = value
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.restartInput(this)
@@ -1755,16 +1756,19 @@ class TerminalView @JvmOverloads constructor(
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
-        // 不使用 TYPE_TEXT_VARIATION_VISIBLE_PASSWORD，避免 Gboard 将终端视作密码框并隐藏剪贴板快捷粘贴建议条。
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         val baseImeOptions = EditorInfo.IME_ACTION_NONE or
             EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        outAttrs.imeOptions = if (forceAsciiInput) {
-            baseImeOptions or EditorInfo.IME_FLAG_FORCE_ASCII
+        if (forceAsciiInput) {
+            // 参考 Termux 默认配置：EN 模式使用 TYPE_NULL 彻底关闭输入法词语联想与候选词缓冲，
+            // 同时不伪装成密码字段，保留 Gboard 工具栏剪贴板图标粘贴能力。
+            outAttrs.inputType = InputType.TYPE_NULL
+            outAttrs.imeOptions = baseImeOptions or EditorInfo.IME_FLAG_FORCE_ASCII
         } else {
-            baseImeOptions
+            // 中/EN 模式切回标准文本编辑器标记以支持中文拼音选词缓冲。
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            outAttrs.imeOptions = baseImeOptions
         }
         EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("text/plain"))
 

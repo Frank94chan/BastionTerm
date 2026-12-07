@@ -314,7 +314,7 @@ fun TerminalBufferEditorDialog(
                                         context = context,
                                         label = "terminal_buffer",
                                         text = editorTextValue.text,
-                                        isSensitive = true
+                                        isSensitive = false
                                     )
                                     Toast.makeText(context, "已复制全部文本 (${charCount} 字符)", Toast.LENGTH_SHORT).show()
                                 },
@@ -660,7 +660,7 @@ fun TerminalBufferEditorDialog(
                                             context = context,
                                             label = "terminal_selection",
                                             text = selected,
-                                            isSensitive = true
+                                            isSensitive = false
                                         )
                                         Toast.makeText(context, "已复制所选内容", Toast.LENGTH_SHORT).show()
                                     },

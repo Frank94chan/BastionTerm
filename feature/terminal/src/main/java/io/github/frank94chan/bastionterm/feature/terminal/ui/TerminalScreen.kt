@@ -818,7 +818,7 @@ fun TerminalScreen(
                 onCopySelected = {
                     val copied = terminalViewRef?.copySelectedText() ?: ""
                     if (copied.isNotEmpty()) {
-                        copySensitiveTextToClipboard(context, "terminal_copy", copied, isSensitive = true)
+                        copySensitiveTextToClipboard(context, "terminal_copy", copied, isSensitive = false)
                         android.widget.Toast.makeText(context, "已复制选中文本 (${copied.length} 字符)", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -1226,7 +1226,7 @@ fun TerminalScreen(
                 } else {
                     activeSession.buffer.getAllText()
                 }
-                copySensitiveTextToClipboard(context, "terminal_copy", textToCopy, isSensitive = true)
+                copySensitiveTextToClipboard(context, "terminal_copy", textToCopy, isSensitive = false)
                 android.widget.Toast.makeText(context, "已复制内容 (${textToCopy.length} 字符)", android.widget.Toast.LENGTH_SHORT).show()
             },
             onOpenFullBufferEditor = {
