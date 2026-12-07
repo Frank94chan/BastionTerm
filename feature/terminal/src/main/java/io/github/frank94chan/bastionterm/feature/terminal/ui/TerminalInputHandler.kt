@@ -39,6 +39,22 @@ internal class TerminalInputHandler(
             }
             return sb.toString()
         }
+
+        /**
+         * 判断来自 IME `commitText` 的多字符内容是否属于粘贴场景（如 Gboard 剪贴板建议胶囊点击提交的多行文本或含控制序列文本）。
+         * 命中时应交由安全粘贴链路清洗并按需包装 Bracketed Paste，避免多行文本直接逐行执行。
+         */
+        fun shouldTreatCommitAsPaste(raw: CharSequence?): Boolean {
+            if (raw == null || raw.length <= 1) return false
+            for (i in 0 until raw.length) {
+                val ch = raw[i]
+                val code = ch.code
+                if (ch == '\n' || ch == '\r' || code == 0x1B || code == 0x7F || code in 0x80..0x9F || (code < 0x20 && ch != '\t')) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     sealed interface ActionResult {

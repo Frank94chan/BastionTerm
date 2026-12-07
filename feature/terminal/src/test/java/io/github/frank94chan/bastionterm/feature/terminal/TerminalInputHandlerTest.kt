@@ -2,6 +2,8 @@ package io.github.frank94chan.bastionterm.feature.terminal
 
 import android.view.KeyEvent
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalInputHandler
+import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalSearchAnchor
+import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -136,5 +138,69 @@ class TerminalInputHandlerTest {
         assertFalse(sanitized.contains('\u001B'))
         assertFalse(sanitized.contains('\u009B'))
         assertFalse(sanitized.contains('\u0000'))
+    }
+
+    @Test
+    fun `shouldTreatCommitAsPaste detects multiline or control clipboard commits only`() {
+        assertFalse(TerminalInputHandler.shouldTreatCommitAsPaste(null))
+        assertFalse(TerminalInputHandler.shouldTreatCommitAsPaste(""))
+        assertFalse(TerminalInputHandler.shouldTreatCommitAsPaste("\n"))
+        assertFalse(TerminalInputHandler.shouldTreatCommitAsPaste("a"))
+        assertFalse(TerminalInputHandler.shouldTreatCommitAsPaste("kubectl get pods"))
+        assertTrue(TerminalInputHandler.shouldTreatCommitAsPaste("cd /var/log\nls -la"))
+        assertTrue(TerminalInputHandler.shouldTreatCommitAsPaste("echo 1\recho 2"))
+        assertTrue(TerminalInputHandler.shouldTreatCommitAsPaste("echo\u001B[201~"))
+    }
+
+    @Test
+    fun `terminalSearchAnchor preserves matched occurrence across background output updates`() {
+        val m0 = TerminalView.TerminalSearchMatch(lineIndex = 10, startCol = 0, endCol = 5)
+        val m1 = TerminalView.TerminalSearchMatch(lineIndex = 20, startCol = 2, endCol = 7)
+        val m2 = TerminalView.TerminalSearchMatch(lineIndex = 30, startCol = 4, endCol = 9)
+        val m3 = TerminalView.TerminalSearchMatch(lineIndex = 45, startCol = 0, endCol = 5)
+
+        // New output appended below: previously selected m1 stays at index 1 (2/4)
+        assertEquals(
+            1,
+            TerminalSearchAnchor.resolveMatchIndex(
+                newMatches = listOf(m0, m1, m2, m3),
+                previousMatch = m1,
+                previousIndex = 1,
+                preservePosition = true
+            )
+        )
+
+        // Older scrollback match evicted at top: m1 shifted from index 1 to index 0
+        assertEquals(
+            0,
+            TerminalSearchAnchor.resolveMatchIndex(
+                newMatches = listOf(m1, m2, m3),
+                previousMatch = m1,
+                previousIndex = 1,
+                preservePosition = true
+            )
+        )
+
+        // Shrank list without m1 clamps cleanly
+        assertEquals(
+            1,
+            TerminalSearchAnchor.resolveMatchIndex(
+                newMatches = listOf(m2, m3),
+                previousMatch = m1,
+                previousIndex = 5,
+                preservePosition = true
+            )
+        )
+
+        // Explicit new search from -1 selects latest match
+        assertEquals(
+            2,
+            TerminalSearchAnchor.resolveMatchIndex(
+                newMatches = listOf(m0, m1, m2),
+                previousMatch = null,
+                previousIndex = -1,
+                preservePosition = false
+            )
+        )
     }
 }

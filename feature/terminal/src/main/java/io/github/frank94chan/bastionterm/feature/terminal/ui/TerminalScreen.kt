@@ -8,6 +8,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
@@ -93,10 +95,15 @@ import androidx.compose.runtime.setValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -166,6 +173,8 @@ fun TerminalScreen(
     var searchMatches by remember { mutableStateOf<List<TerminalView.TerminalSearchMatch>>(emptyList()) }
     var currentMatchIndex by remember { mutableIntStateOf(-1) }
     var searchDebounceTrigger by remember { mutableLongStateOf(0L) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     var ctrlActive by remember { mutableStateOf(false) }
     var altActive by remember { mutableStateOf(false) }
     var forceAsciiInput by rememberSaveable { mutableStateOf(true) }
@@ -181,7 +190,12 @@ fun TerminalScreen(
         }
     }
 
-    fun performSearch(query: String, caseSensitive: Boolean, isRegexMode: Boolean) {
+    fun performSearch(
+        query: String,
+        caseSensitive: Boolean,
+        isRegexMode: Boolean,
+        scrollToMatch: Boolean
+    ) {
         if (!isSearchActive || query.isEmpty()) {
             searchMatches = emptyList()
             currentMatchIndex = -1
@@ -189,17 +203,32 @@ fun TerminalScreen(
             terminalViewRef?.currentSearchMatchIndex = -1
             return
         }
+        val previousMatch = searchMatches.getOrNull(currentMatchIndex)
+        val previousIndex = currentMatchIndex
         val matches = performTerminalSearch(activeSession.buffer, query, caseSensitive, isRegexMode)
         searchMatches = matches
         terminalViewRef?.searchMatches = matches
         if (matches.isNotEmpty()) {
-            val newIdx = if (currentMatchIndex in matches.indices) currentMatchIndex else matches.size - 1
+            val newIdx = TerminalSearchAnchor.resolveMatchIndex(
+                newMatches = matches,
+                previousMatch = previousMatch,
+                previousIndex = previousIndex,
+                preservePosition = !scrollToMatch
+            )
             currentMatchIndex = newIdx
             terminalViewRef?.currentSearchMatchIndex = newIdx
-            terminalViewRef?.scrollToLine(matches[newIdx].lineIndex)
+            if (scrollToMatch && newIdx in matches.indices) {
+                terminalViewRef?.scrollToLine(matches[newIdx].lineIndex)
+            }
         } else {
             currentMatchIndex = -1
             terminalViewRef?.currentSearchMatchIndex = -1
+        }
+    }
+
+    fun jumpToCurrentMatch() {
+        if (currentMatchIndex in searchMatches.indices) {
+            terminalViewRef?.scrollToLine(searchMatches[currentMatchIndex].lineIndex)
         }
     }
 
@@ -239,18 +268,65 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(searchQuery, isCaseSensitive, isRegex, isSearchActive, activeSession.id, searchDebounceTrigger) {
-        if (isSearchActive && searchQuery.isNotEmpty()) {
-            kotlinx.coroutines.delay(250)
-        }
-        performSearch(searchQuery, isCaseSensitive, isRegex)
-    }
-
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val isKeyboardVisible = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(density) > 0
 
+    fun focusSearchInput() {
+        terminalViewRef?.clearFocus()
+        runCatching { searchFocusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    fun closeSearchBar() {
+        isSearchActive = false
+        searchQuery = ""
+        searchMatches = emptyList()
+        currentMatchIndex = -1
+        terminalViewRef?.searchMatches = emptyList()
+        terminalViewRef?.currentSearchMatchIndex = -1
+        focusManager.clearFocus()
+        terminalViewRef?.requestFocus()
+    }
+
+    // 主动搜索导航（修改关键词、正则/大小写选项、开关搜索或切换标签页）才移动视口
+    LaunchedEffect(searchQuery, isCaseSensitive, isRegex, isSearchActive, activeSession.id) {
+        if (isSearchActive && searchQuery.isNotEmpty()) {
+            kotlinx.coroutines.delay(180)
+        }
+        performSearch(
+            query = searchQuery,
+            caseSensitive = isCaseSensitive,
+            isRegexMode = isRegex,
+            scrollToMatch = isSearchActive && searchQuery.isNotEmpty()
+        )
+    }
+
+    // 远端新输出仅静默重算高亮与总数，绝不抢夺用户当前视口滚动位置
+    LaunchedEffect(searchDebounceTrigger) {
+        if (searchDebounceTrigger != 0L && isSearchActive && searchQuery.isNotEmpty()) {
+            kotlinx.coroutines.delay(250)
+            performSearch(
+                query = searchQuery,
+                caseSensitive = isCaseSensitive,
+                isRegexMode = isRegex,
+                scrollToMatch = false
+            )
+        }
+    }
+
+    // 打开搜索栏时自动释放终端焦点并唤起搜索框输入法
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            terminalViewRef?.clearFocus()
+            kotlinx.coroutines.yield()
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
     fun requestKeyboard() {
+        focusManager.clearFocus()
         terminalViewRef?.showSoftKeyboard()
         keyboardController?.show()
     }
@@ -260,6 +336,7 @@ fun TerminalScreen(
             terminalViewRef?.hideSoftKeyboard()
             keyboardController?.hide()
         } else {
+            focusManager.clearFocus()
             terminalViewRef?.showSoftKeyboard()
             keyboardController?.show()
         }
@@ -416,14 +493,10 @@ fun TerminalScreen(
 
                         // 1. 搜索终端内容
                         IconButton(onClick = {
-                            isSearchActive = !isSearchActive
-                            if (!isSearchActive) {
-                                searchQuery = ""
-                                searchMatches = emptyList()
-                                currentMatchIndex = -1
-                                terminalViewRef?.searchMatches = emptyList()
-                                terminalViewRef?.currentSearchMatchIndex = -1
-                                terminalViewRef?.scrollOffset = 0
+                            if (isSearchActive) {
+                                closeSearchBar()
+                            } else {
+                                isSearchActive = true
                             }
                         }) {
                             Icon(
@@ -478,17 +551,13 @@ fun TerminalScreen(
                         onToggleCaseSensitive = { isCaseSensitive = !isCaseSensitive },
                         isRegex = isRegex,
                         onToggleRegex = { isRegex = !isRegex },
+                        onJumpToCurrent = { jumpToCurrentMatch() },
                         onNext = { goToNextMatch() },
                         onPrev = { goToPrevMatch() },
-                        onClose = {
-                            isSearchActive = false
-                            searchQuery = ""
-                            searchMatches = emptyList()
-                            currentMatchIndex = -1
-                            terminalViewRef?.searchMatches = emptyList()
-                            terminalViewRef?.currentSearchMatchIndex = -1
-                            terminalViewRef?.scrollOffset = 0
-                        }
+                        onClose = { closeSearchBar() },
+                        searchFocusRequester = searchFocusRequester,
+                        onFocusSearchInput = { focusSearchInput() },
+                        onSearchFieldFocused = { terminalViewRef?.clearFocus() }
                     )
                 }
 
@@ -511,6 +580,8 @@ fun TerminalScreen(
         bottomBar = {
             ExtraKeysBar(
                 onSendKey = { key ->
+                    focusManager.clearFocus()
+                    terminalViewRef?.requestFocus()
                     terminalViewRef?.flushComposingText()
                     terminalViewRef?.scrollToBottom()
                     activeSession.transport?.write(key)
@@ -579,6 +650,7 @@ fun TerminalScreen(
                             altActive = false
                         }
                         this.highlightRules = effectiveHighlightRules
+                        this.onRequestComposeClearFocus = { focusManager.clearFocus() }
 
                         onSelectionChanged = { text, startPt, _, isActive ->
                             selectedText = text
@@ -640,6 +712,7 @@ fun TerminalScreen(
                         altActive = false
                     }
                     view.highlightRules = effectiveHighlightRules
+                    view.onRequestComposeClearFocus = { focusManager.clearFocus() }
                     view.searchMatches = searchMatches
                     view.currentSearchMatchIndex = currentMatchIndex
                     view.onScrollStateChanged = { lines, px ->
@@ -1744,6 +1817,43 @@ fun performTerminalSearch(
     return results
 }
 
+internal object TerminalSearchAnchor {
+    /**
+     * 在匹配结果更新后计算稳态当前索引：
+     * - [preservePosition] 为 true（如后台输出刷新）时，优先保持原匹配项所在位置不跳变；
+     * - 列表缩水越界时钳位至有效区间，空列表返回 -1。
+     */
+    fun resolveMatchIndex(
+        newMatches: List<TerminalView.TerminalSearchMatch>,
+        previousMatch: TerminalView.TerminalSearchMatch?,
+        previousIndex: Int,
+        preservePosition: Boolean
+    ): Int {
+        if (newMatches.isEmpty()) return -1
+        if (!preservePosition) {
+            return if (previousMatch != null && newMatches.getOrNull(previousIndex) == previousMatch) {
+                previousIndex
+            } else {
+                newMatches.lastIndex
+            }
+        }
+        if (previousMatch != null) {
+            if (newMatches.getOrNull(previousIndex) == previousMatch) {
+                return previousIndex
+            }
+            val exactIndex = newMatches.indexOf(previousMatch)
+            if (exactIndex >= 0) {
+                return exactIndex
+            }
+        }
+        return if (previousIndex >= 0) {
+            previousIndex.coerceIn(0, newMatches.lastIndex)
+        } else {
+            newMatches.lastIndex
+        }
+    }
+}
+
 /**
  * 终端搜索控制栏组件
  */
@@ -1757,11 +1867,16 @@ fun TerminalSearchBar(
     onToggleCaseSensitive: () -> Unit,
     isRegex: Boolean,
     onToggleRegex: () -> Unit,
+    onJumpToCurrent: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
     onClose: () -> Unit,
+    searchFocusRequester: FocusRequester,
+    onFocusSearchInput: () -> Unit,
+    onSearchFieldFocused: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val capsuleInteractionSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1775,7 +1890,7 @@ fun TerminalSearchBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // 搜索输入框
+            // 搜索输入框（点击胶囊内任意空白/图标区域均可立即捕捉焦点并拉起输入法）
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -1783,6 +1898,11 @@ fun TerminalSearchBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(38.dp)
+                    .clickable(
+                        interactionSource = capsuleInteractionSource,
+                        indication = null,
+                        onClick = onFocusSearchInput
+                    )
             ) {
                 Row(
                     modifier = Modifier
@@ -1814,18 +1934,30 @@ fun TerminalSearchBar(
                             value = query,
                             onValueChange = onQueryChange,
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onNext() }),
                             textStyle = androidx.compose.ui.text.TextStyle(
                                 fontSize = 12.5.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        onSearchFieldFocused()
+                                    }
+                                }
                         )
                     }
                     if (query.isNotEmpty()) {
                         IconButton(
-                            onClick = { onQueryChange("") },
+                            onClick = {
+                                onQueryChange("")
+                                onFocusSearchInput()
+                            },
                             modifier = Modifier.size(24.dp)
                         ) {
                             Icon(
@@ -1839,12 +1971,14 @@ fun TerminalSearchBar(
                 }
             }
 
-            // 匹配计数标签 (例如 3/18 或 0/0)
+            // 匹配计数标签（例如 3/18 或 0/0），点击可直接回跳到当前锚定匹配行
             if (query.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = if (matchCount > 0) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.padding(horizontal = 2.dp)
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .clickable(enabled = matchCount > 0, onClick = onJumpToCurrent)
                 ) {
                     Text(
                         text = if (matchCount > 0) "${currentIndex + 1}/$matchCount" else "0/0",

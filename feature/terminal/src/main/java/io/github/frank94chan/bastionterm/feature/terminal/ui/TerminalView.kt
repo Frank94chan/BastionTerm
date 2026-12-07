@@ -1,11 +1,13 @@
 package io.github.frank94chan.bastionterm.feature.terminal.ui
 
 import android.animation.ValueAnimator
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Typeface
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -21,9 +23,11 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
 import androidx.core.graphics.toColorInt
+import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.isVisible
 import io.github.frank94chan.bastionterm.core.designsystem.theme.SelectionVisualColors
 import io.github.frank94chan.bastionterm.core.designsystem.theme.TerminalColorScheme
@@ -179,6 +183,7 @@ class TerminalView @JvmOverloads constructor(
     var isCtrlActiveProvider: () -> Boolean = { false }
     var isAltActiveProvider: () -> Boolean = { false }
     var onModifiersConsumed: (() -> Unit)? = null
+    var onRequestComposeClearFocus: (() -> Unit)? = null
 
     private var activeInputConnection: TerminalBaseInputConnection? = null
     private var composingOverlayText: String = ""
@@ -505,6 +510,7 @@ class TerminalView @JvmOverloads constructor(
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 singleTapTriggered = true
+                onRequestComposeClearFocus?.invoke()
                 if (isSelectionActive) {
                     clearSelection()
                 } else {
@@ -1749,23 +1755,18 @@ class TerminalView @JvmOverloads constructor(
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
-        if (forceAsciiInput) {
-            // Visible-password + NO_SUGGESTIONS + FORCE_ASCII hints Chinese/multilingual IMEs to switch
-            // to a pure English QWERTY layout and emit direct commitText() without composing buffering.
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
-                EditorInfo.IME_FLAG_NO_FULLSCREEN or
-                EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-                EditorInfo.IME_FLAG_FORCE_ASCII
+        // 不使用 TYPE_TEXT_VARIATION_VISIBLE_PASSWORD，避免 Gboard 将终端视作密码框并隐藏剪贴板快捷粘贴建议条。
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        val baseImeOptions = EditorInfo.IME_ACTION_NONE or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        outAttrs.imeOptions = if (forceAsciiInput) {
+            baseImeOptions or EditorInfo.IME_FLAG_FORCE_ASCII
         } else {
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
-                EditorInfo.IME_FLAG_NO_FULLSCREEN or
-                EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            baseImeOptions
         }
+        EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("text/plain"))
 
         // Always pass fullEditor=true so BaseInputConnection stays out of mFallbackMode (which would
         // synthesize KeyEvents inside super.commitText() and double-dispatch characters).
@@ -1849,8 +1850,74 @@ class TerminalView @JvmOverloads constructor(
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val hadEditable = hasComposingSpan() || composingOverlayText.isNotEmpty()
             clearEditableAndOverlay(notifyImm = hadEditable)
-            inputHandler.handleCommitText(text)
+            if (TerminalInputHandler.shouldTreatCommitAsPaste(text)) {
+                pasteText(text.toString())
+            } else {
+                inputHandler.handleCommitText(text)
+            }
             return true
+        }
+
+        override fun performContextMenuAction(id: Int): Boolean {
+            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
+                flushPendingComposing()
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return false
+                val clip = clipboard.primaryClip
+                    ?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)
+                    ?.coerceToText(context)
+                    ?.toString()
+                if (!clip.isNullOrEmpty()) {
+                    pasteText(clip)
+                }
+                return true
+            }
+            return super.performContextMenuAction(id)
+        }
+
+        override fun commitContent(
+            inputContentInfo: InputContentInfo,
+            flags: Int,
+            opts: Bundle?
+        ): Boolean {
+            if (!inputContentInfo.description.hasMimeType("text/plain")) {
+                return false
+            }
+            val needPermission = (flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0
+            if (needPermission) {
+                try {
+                    inputContentInfo.requestPermission()
+                } catch (_: Exception) {
+                    return false
+                }
+            }
+            return try {
+                val maxBytes = 1024 * 1024
+                val text = context.contentResolver.openInputStream(inputContentInfo.contentUri)?.use { stream ->
+                    val buf = ByteArray(4096)
+                    val out = java.io.ByteArrayOutputStream()
+                    while (out.size() < maxBytes) {
+                        val read = stream.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
+                if (!text.isNullOrEmpty()) {
+                    flushPendingComposing()
+                    pasteText(text)
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            } finally {
+                if (needPermission) {
+                    runCatching { inputContentInfo.releasePermission() }
+                }
+            }
         }
 
         override fun finishComposingText(): Boolean {
@@ -1927,10 +1994,14 @@ class TerminalView @JvmOverloads constructor(
     }
 
     fun showSoftKeyboard() {
+        onRequestComposeClearFocus?.invoke()
         requestFocus()
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-        windowInsetsController?.show(android.view.WindowInsets.Type.ime())
+        post {
+            requestFocus()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            windowInsetsController?.show(android.view.WindowInsets.Type.ime())
+        }
     }
 
     fun hideSoftKeyboard() {
