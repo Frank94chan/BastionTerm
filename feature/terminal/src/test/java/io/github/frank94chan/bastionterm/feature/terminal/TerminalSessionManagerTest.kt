@@ -487,4 +487,60 @@ class TerminalSessionManagerTest {
             )
         )
     }
+
+    @Test
+    fun `performBackgroundKeepAliveTick skips sendKeepAlive during recent inbound or outbound traffic`() = testScope.runTest {
+        val manager = TerminalSessionManager(scope = this, ioDispatcher = testDispatcher)
+        var outboundTs = 0L
+        var keepAliveCalls = 0
+        val fakeTransport = object : TerminalTransport {
+            override val protocol: ConnectionProtocol = ConnectionProtocol.SSH2
+            override val isConnected: Boolean = true
+            override val supportsSftp: Boolean = false
+            override val supportsPortForwarding: Boolean = false
+            override val telemetryFlow: StateFlow<TerminalTransportTelemetry> =
+                MutableStateFlow(TerminalTransportTelemetry(protocol = ConnectionProtocol.SSH2))
+
+            override suspend fun connect(
+                termType: String,
+                columns: Int,
+                rows: Int,
+                onOutputBytes: (ByteArray, Int) -> Unit,
+                onProgress: ((String) -> Unit)?
+            ) {}
+
+            override fun write(data: ByteArray) {}
+            override fun resizePty(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {}
+            override fun lastOutboundActivityElapsedMs(): Long = outboundTs
+            override suspend fun sendKeepAlive(): Boolean {
+                keepAliveCalls++
+                return true
+            }
+
+            override fun disconnect() {}
+        }
+
+        val session = manager.openSession(host1.copy(id = "active-traffic-ssh"), identity)
+        session.readJob?.cancel()
+        session.transport = fakeTransport
+        session.connectionState = SshConnectionState.Connected(session.host)
+
+        val now = TerminalSessionManager.monotonicNowMs()
+        session.lastInboundOutputElapsedMs = now
+        manager.performBackgroundKeepAliveTick()
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(0, keepAliveCalls)
+
+        session.lastInboundOutputElapsedMs = 0L
+        outboundTs = now
+        manager.performBackgroundKeepAliveTick()
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(0, keepAliveCalls)
+
+        session.lastInboundOutputElapsedMs = 0L
+        outboundTs = 0L
+        manager.performBackgroundKeepAliveTick()
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(1, keepAliveCalls)
+    }
 }

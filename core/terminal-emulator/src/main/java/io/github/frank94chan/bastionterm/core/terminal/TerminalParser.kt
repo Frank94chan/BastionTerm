@@ -499,6 +499,6 @@ class TerminalParser(
     }
 
     private companion object {
-        private const val LOCK_YIELD_INTERVAL_CHARS = 2048
+        private const val LOCK_YIELD_INTERVAL_CHARS = 512
     }
 }

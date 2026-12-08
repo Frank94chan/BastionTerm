@@ -192,10 +192,20 @@ class TerminalSessionManager(
     fun performBackgroundKeepAliveTick() {
         val snapshot = runCatching { sessions.toList() }.getOrDefault(emptyList())
         if (snapshot.isEmpty()) return
+        val nowMs = monotonicNowMs()
         snapshot.forEach { session ->
             if (!isKeepAliveEligibleProtocol(session.host.protocol)) return@forEach
             val transport = session.transport ?: return@forEach
             if (session.connectionState !is SshConnectionState.Connected || session.userDisconnected) {
+                return@forEach
+            }
+            if (shouldSkipActiveTrafficProbe(
+                    nowMs = nowMs,
+                    lastInboundMs = session.lastInboundOutputElapsedMs,
+                    lastOutboundMs = transport.lastOutboundActivityElapsedMs()
+                )
+            ) {
+                maybeDispatchAntiIdle(session, transport, nowMs)
                 return@forEach
             }
             probeAndRecoverSessionAsync(session, transport)

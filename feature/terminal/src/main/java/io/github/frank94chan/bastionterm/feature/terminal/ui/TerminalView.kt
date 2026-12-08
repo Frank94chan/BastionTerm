@@ -787,7 +787,7 @@ class TerminalView @JvmOverloads constructor(
                     setRequestedFrameRate(targetPeakRefreshRateHz)
                 }
                 mainHandler.removeCallbacks(idleFrameRateCooldownRunnable)
-                mainHandler.postDelayed(idleFrameRateCooldownRunnable, 360L)
+                mainHandler.postDelayed(idleFrameRateCooldownRunnable, 1500L)
             }
         }
     }
@@ -1388,10 +1388,12 @@ class TerminalView @JvmOverloads constructor(
                 val cellW = if (cellWidth == 2) charWidthPx * 2f else charWidthPx
 
                 val ovBg = if (bgOv != null && x < bgOv.size) bgOv[x] else 0
-                val ovFg = if (fgOv != null && x < fgOv.size) fgOv[x] else 0
-                val rawBg = if (ovBg != 0) ovBg else resolveCellColor(line.getBgColor(x), isForeground = false)
-                val rawFg = if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(x), isForeground = true)
-                val effectiveBg = if (line.isCellInverse(x)) rawFg else rawBg
+                val effectiveBg = if (line.isCellInverse(x)) {
+                    val ovFg = if (fgOv != null && x < fgOv.size) fgOv[x] else 0
+                    if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(x), isForeground = true)
+                } else {
+                    if (ovBg != 0) ovBg else resolveCellColor(line.getBgColor(x), isForeground = false)
+                }
                 if (effectiveBg != 0) {
                     if (bgRunColor == effectiveBg && kotlin.math.abs(posX - bgRunEndX) <= 0.5f) {
                         bgRunEndX = posX + cellW
@@ -1503,11 +1505,18 @@ class TerminalView @JvmOverloads constructor(
                 val cellWidth = line.getWidth(col)
                 val cellChar = line.getChar(col)
                 val cellSurrogate = line.getSurrogate(col)
-                val ovBg = if (bgOv != null && col < bgOv.size) bgOv[col] else 0
+                val isCellInverse = line.isCellInverse(col)
+                val isCellSelected = isSelectionActive && currentGlobalLine in normStartLine..normEndLine &&
+                    isCellInSelection(currentGlobalLine, col, normStartLine, normStartCol, normEndLine, normEndCol)
                 val ovFg = if (fgOv != null && col < fgOv.size) fgOv[col] else 0
                 val rawFg = if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(col), isForeground = true)
-                val rawBg = if (ovBg != 0) ovBg else resolveCellColor(line.getBgColor(col), isForeground = false)
-                var effectiveFg = if (line.isCellInverse(col)) {
+                val rawBg = if (isCellInverse || isCellSelected) {
+                    val ovBg = if (bgOv != null && col < bgOv.size) bgOv[col] else 0
+                    if (ovBg != 0) ovBg else resolveCellColor(line.getBgColor(col), isForeground = false)
+                } else {
+                    0
+                }
+                var effectiveFg = if (isCellInverse) {
                     if (rawBg != 0) rawBg else scheme.backgroundArgb
                 } else {
                     rawFg
@@ -1515,9 +1524,7 @@ class TerminalView @JvmOverloads constructor(
                 if (line.isCellDim(col)) {
                     effectiveFg = (effectiveFg and 0x00FF_FFFF) or 0xAA00_0000.toInt()
                 }
-                if (isSelectionActive && currentGlobalLine in normStartLine..normEndLine &&
-                    isCellInSelection(currentGlobalLine, col, normStartLine, normStartCol, normEndLine, normEndCol)
-                ) {
+                if (isCellSelected) {
                     val cellUnderlyingBg = if (line.isCellInverse(col)) rawFg else rawBg
                     val compositeSelBg = if (selectionVisuals.isInverse || cellUnderlyingBg == 0) {
                         selectionVisuals.compositeBgArgb
