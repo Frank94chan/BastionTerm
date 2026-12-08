@@ -145,6 +145,8 @@ import io.github.frank94chan.bastionterm.core.model.KeyPair
 import io.github.frank94chan.bastionterm.core.model.Snippet
 import java.util.UUID
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -656,9 +658,15 @@ fun HostListScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
 
-                // 0. 后台保活与省电策略温馨提醒条 (当处于受限模式时展示)
+                // 0. 后台保活与省电策略温馨提醒条 (异步在 IO 执行 Binder IPC 查询，避免在重组主线程同步阻塞)
                 val keepAliveContext = androidx.compose.ui.platform.LocalContext.current
-                var isIgnoringBattery by remember { mutableStateOf(io.github.frank94chan.bastionterm.feature.hosts.permission.KeepAlivePermissionHelper.isIgnoringBatteryOptimizations(keepAliveContext)) }
+                var isIgnoringBattery by remember { mutableStateOf(true) }
+                LaunchedEffect(keepAliveContext) {
+                    isIgnoringBattery = withContext(Dispatchers.IO) {
+                        io.github.frank94chan.bastionterm.feature.hosts.permission.KeepAlivePermissionHelper
+                            .isIgnoringBatteryOptimizations(keepAliveContext)
+                    }
+                }
                 var keepAliveBannerDismissed by remember { mutableStateOf(false) }
 
                 if (!isIgnoringBattery && !keepAliveBannerDismissed) {

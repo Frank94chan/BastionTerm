@@ -1,8 +1,11 @@
 package io.github.frank94chan.bastionterm.core.terminal
 
-import java.io.OutputStream
+import java.io.BufferedWriter
 import java.io.Writer
-import kotlinx.serialization.json.Json
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -58,16 +61,32 @@ object KeyMapper {
 }
 
 /**
- * Asciinema v2 格式终端会话录制器
+ * Asciinema v2 格式终端会话录制器：
+ * - 在解析线程仅采样纳秒时间戳并将文本入队，JSON 序列化、BufferedWriter 写入与定期刷盘全部在后台单线程异步执行；
+ * - close() 时阻塞等待队列排空并强制 flush/close，确保录制文件完整性。
  */
 class AsciinemaRecorder(
-    private val writer: Writer,
+    writer: Writer,
     widthCols: Int = 80,
     heightRows: Int = 24,
     title: String = "SSH Session"
 ) {
+    private class RecordEvent(val elapsedSec: Double, val text: String)
+
+    private val bufferedWriter: BufferedWriter = if (writer is BufferedWriter) {
+        writer
+    } else {
+        BufferedWriter(writer, 16_384)
+    }
     private val startEpochNano = System.nanoTime()
-    private var isClosed = false
+    private val closed = AtomicBoolean(false)
+    private val workerScheduled = AtomicBoolean(false)
+    private val eventQueue = LinkedBlockingQueue<RecordEvent>(MAX_QUEUED_EVENTS)
+    private val writeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "asciinema-recorder").apply { isDaemon = true }
+    }
+    @Volatile
+    private var lastFlushNano = System.nanoTime()
 
     init {
         val header = buildJsonObject {
@@ -77,29 +96,77 @@ class AsciinemaRecorder(
             put("timestamp", System.currentTimeMillis() / 1000)
             put("title", title)
         }
-        writer.write(header.toString() + "\n")
-        writer.flush()
+        bufferedWriter.write(header.toString() + "\n")
+        bufferedWriter.flush()
     }
 
-    @Synchronized
     fun recordOutput(text: String) {
-        if (isClosed || text.isEmpty()) return
+        if (closed.get() || text.isEmpty()) return
         val elapsedSec = (System.nanoTime() - startEpochNano) / 1_000_000_000.0
-        val event = buildJsonArray {
-            add(elapsedSec)
-            add("o")
-            add(text)
+        val event = RecordEvent(elapsedSec, text)
+        if (!eventQueue.offer(event)) {
+            eventQueue.poll()
+            eventQueue.offer(event)
         }
-        writer.write(event.toString() + "\n")
-        writer.flush()
+        scheduleDrain()
     }
 
-    @Synchronized
-    fun close() {
-        if (!isClosed) {
-            isClosed = true
-            writer.flush()
-            writer.close()
+    private fun scheduleDrain() {
+        if (closed.get() || writeExecutor.isShutdown) return
+        if (workerScheduled.compareAndSet(false, true)) {
+            try {
+                writeExecutor.execute { drainEventsLoop() }
+            } catch (_: Throwable) {
+                workerScheduled.set(false)
+            }
         }
+    }
+
+    private fun drainEventsLoop() {
+        try {
+            while (true) {
+                workerScheduled.set(false)
+                drainPendingToWriter()
+                val nowNano = System.nanoTime()
+                if (nowNano - lastFlushNano >= FLUSH_INTERVAL_NANOS) {
+                    bufferedWriter.flush()
+                    lastFlushNano = nowNano
+                }
+                if (eventQueue.isEmpty() || closed.get()) break
+                if (!workerScheduled.compareAndSet(false, true)) break
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun drainPendingToWriter() {
+        while (true) {
+            val ev = eventQueue.poll() ?: break
+            val event = buildJsonArray {
+                add(ev.elapsedSec)
+                add("o")
+                add(ev.text)
+            }
+            bufferedWriter.write(event.toString())
+            bufferedWriter.write('\n'.code)
+        }
+    }
+
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val flushTask = runCatching {
+            writeExecutor.submit {
+                drainPendingToWriter()
+                bufferedWriter.flush()
+                bufferedWriter.close()
+            }
+        }.getOrNull()
+        runCatching { flushTask?.get(2, TimeUnit.SECONDS) }
+        writeExecutor.shutdown()
+    }
+
+    private companion object {
+        private const val MAX_QUEUED_EVENTS = 4096
+        private const val FLUSH_INTERVAL_NANOS = 500_000_000L
     }
 }

@@ -207,4 +207,48 @@ class TerminalEmulatorSecurityAndVtTest {
         wrapParser.feed("1234567890\r\nok")
         assertEquals(listOf("1234567890", "ok"), wrapBuf.getLogicalLinesSnapshot())
     }
+
+    @Test
+    fun testGetTailTextRespectsWrappedLogicalLinesAndMaxLines() {
+        val buf = TerminalBuffer(columns = 6, rows = 4, maxScrollback = 200)
+        val parser = TerminalParser(buf)
+        parser.feed("line1\r\nline2\r\n1234567890\r\ntail\r\n")
+
+        assertEquals("1234567890\ntail", buf.getTailText(maxLines = 2))
+        assertEquals("line2\n1234567890\ntail", buf.getTailText(maxLines = 3))
+    }
+
+    @Test
+    fun testSnapshotViewportTryLockAndAsciinemaRecorderAsyncFlush() {
+        val buf = TerminalBuffer(columns = 20, rows = 4)
+        TerminalParser(buf).feed("hello")
+        val snap = TerminalBuffer.ViewportSnapshotState()
+
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val holder = Thread {
+            buf.withBufferLock {
+                held.countDown()
+                release.await()
+            }
+        }
+        holder.start()
+        held.await()
+        assertFalse(buf.snapshotViewport(scrollOffset = 0, dest = snap, waitLockTimeoutMs = 0L))
+        release.countDown()
+        holder.join()
+        assertTrue(buf.snapshotViewport(scrollOffset = 0, dest = snap, waitLockTimeoutMs = 50L))
+        assertEquals('h', snap.rows[0].getChar(0))
+
+        val writer = java.io.StringWriter()
+        val recorder = AsciinemaRecorder(writer, widthCols = 80, heightRows = 24, title = "Test")
+        recorder.recordOutput("first-chunk")
+        recorder.recordOutput("second-chunk")
+        recorder.close()
+        val lines = writer.toString().trim().lines()
+        assertEquals(3, lines.size)
+        assertTrue(lines[0].contains("\"version\":2"))
+        assertTrue(lines[1].contains("first-chunk"))
+        assertTrue(lines[2].contains("second-chunk"))
+    }
 }

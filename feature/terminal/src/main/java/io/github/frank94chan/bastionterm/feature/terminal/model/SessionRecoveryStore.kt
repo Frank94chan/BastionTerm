@@ -112,10 +112,7 @@ object SessionRecoveryStore {
             val jsonArray = JSONArray()
             val now = System.currentTimeMillis()
             for (p in payloads) {
-                val tailText = p.sessionRef.buffer.getAllText(trimTrailingBlankLines = true)
-                    .lines()
-                    .takeLast(80)
-                    .joinToString("\n")
+                val tailText = p.sessionRef.buffer.getTailText(maxLines = 80, trimTrailingBlankLines = true)
                 val obj = JSONObject().apply {
                     put("sessionId", p.sessionId)
                     put("hostId", p.hostId)

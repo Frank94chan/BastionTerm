@@ -83,6 +83,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -285,7 +286,11 @@ fun TerminalScreen(
 
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val isKeyboardVisible = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val isImeVisibleFlag = WindowInsets.isImeVisible
+    val isKeyboardVisible by remember(imeInsets, density, isImeVisibleFlag) {
+        derivedStateOf { isImeVisibleFlag || imeInsets.getBottom(density) > 0 }
+    }
 
     fun focusSearchInput() {
         terminalViewRef?.clearFocus()
@@ -642,6 +647,34 @@ fun TerminalScreen(
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
         ) {
             // 终端画布渲染视口
+            val latestCtrlActive by rememberUpdatedState(ctrlActive)
+            val latestAltActive by rememberUpdatedState(altActive)
+            val isCtrlProvider = remember { { latestCtrlActive } }
+            val isAltProvider = remember { { latestAltActive } }
+            val modifiersConsumedCb = remember {
+                {
+                    ctrlActive = false
+                    altActive = false
+                }
+            }
+            val clearComposeFocusCb = remember(focusManager) { { focusManager.clearFocus() } }
+            val dimensionsChangedCb = remember {
+                { cols: Int, rows: Int, computedSp: Float ->
+                    val s = currentActiveSession
+                    if (s.currentCols != cols) s.currentCols = cols
+                    if (s.currentRows != rows) s.currentRows = rows
+                    if (kotlin.math.abs(s.fontSizeSp - computedSp) > 0.05f) {
+                        s.fontSizeSp = computedSp
+                    }
+                }
+            }
+            val scrollStateChangedCb = remember {
+                { lines: Int, px: Float ->
+                    val s = currentActiveSession
+                    s.scrollOffsetLines = lines
+                    s.scrollOffsetPx = px
+                }
+            }
             AndroidView(
                 factory = { ctx ->
                     TerminalView(ctx).apply {
@@ -661,14 +694,11 @@ fun TerminalScreen(
                         refreshRatePolicy = appSettings.refreshRatePolicy
                         targetPeakRefreshRateHz = AppVersion.runtimeMaxRefreshRateHz
                         this.forceAsciiInput = forceAsciiInput
-                        this.isCtrlActiveProvider = { ctrlActive }
-                        this.isAltActiveProvider = { altActive }
-                        this.onModifiersConsumed = {
-                            ctrlActive = false
-                            altActive = false
-                        }
+                        this.isCtrlActiveProvider = isCtrlProvider
+                        this.isAltActiveProvider = isAltProvider
+                        this.onModifiersConsumed = modifiersConsumedCb
                         this.highlightRules = effectiveHighlightRules
-                        this.onRequestComposeClearFocus = { focusManager.clearFocus() }
+                        this.onRequestComposeClearFocus = clearComposeFocusCb
 
                         onSelectionChanged = { text, startPt, _, isActive ->
                             selectedText = text
@@ -687,17 +717,8 @@ fun TerminalScreen(
                             }
                         }
 
-                        onDimensionsChangedListener = { cols, rows, computedSp ->
-                            if (activeSession.currentCols != cols) activeSession.currentCols = cols
-                            if (activeSession.currentRows != rows) activeSession.currentRows = rows
-                            if (kotlin.math.abs(activeSession.fontSizeSp - computedSp) > 0.05f) {
-                                activeSession.fontSizeSp = computedSp
-                            }
-                        }
-                        onScrollStateChanged = { lines, px ->
-                            currentActiveSession.scrollOffsetLines = lines
-                            currentActiveSession.scrollOffsetPx = px
-                        }
+                        onDimensionsChangedListener = dimensionsChangedCb
+                        onScrollStateChanged = scrollStateChangedCb
                         restoreScrollPosition(activeSession.scrollOffsetLines, activeSession.scrollOffsetPx)
                         tag = activeSession.id
                         terminalViewRef = this
@@ -721,20 +742,14 @@ fun TerminalScreen(
                     view.refreshRatePolicy = appSettings.refreshRatePolicy
                     view.targetPeakRefreshRateHz = AppVersion.runtimeMaxRefreshRateHz
                     view.forceAsciiInput = forceAsciiInput
-                    view.isCtrlActiveProvider = { ctrlActive }
-                    view.isAltActiveProvider = { altActive }
-                    view.onModifiersConsumed = {
-                        ctrlActive = false
-                        altActive = false
-                    }
+                    view.isCtrlActiveProvider = isCtrlProvider
+                    view.isAltActiveProvider = isAltProvider
+                    view.onModifiersConsumed = modifiersConsumedCb
                     view.highlightRules = effectiveHighlightRules
-                    view.onRequestComposeClearFocus = { focusManager.clearFocus() }
+                    view.onRequestComposeClearFocus = clearComposeFocusCb
                     view.searchMatches = searchMatches
                     view.currentSearchMatchIndex = currentMatchIndex
-                    view.onScrollStateChanged = { lines, px ->
-                        currentActiveSession.scrollOffsetLines = lines
-                        currentActiveSession.scrollOffsetPx = px
-                    }
+                    view.onScrollStateChanged = scrollStateChangedCb
                     if (isSessionSwitched) {
                         view.restoreScrollPosition(activeSession.scrollOffsetLines, activeSession.scrollOffsetPx)
                     }

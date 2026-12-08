@@ -116,6 +116,7 @@ class TerminalView @JvmOverloads constructor(
         }
 
     private var activeColorScheme: TerminalColorScheme = TerminalColorSchemes.CatppuccinMocha
+    private val cachedPalette256 = IntArray(256)
     private var activeSelectionVisuals: SelectionVisualColors = TerminalColorSchemes.resolveSelectionVisuals(
         scheme = activeColorScheme,
         style = SelectionHighlightStyle.THEME_ACCENT,
@@ -127,8 +128,10 @@ class TerminalView @JvmOverloads constructor(
             val clamped = value.coerceIn(6f, 36f)
             if (abs(field - clamped) > 0.05f) {
                 field = clamped
-                recalculateDimensions()
-                scheduleDebouncedPtyResize()
+                recalculateFontMetricsOnly()
+                if (!isPinchScaling) {
+                    scheduleDebouncedBufferReflow()
+                }
                 postInvalidateOnAnimation()
             }
         }
@@ -424,6 +427,8 @@ class TerminalView @JvmOverloads constructor(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingPtyResizeRunnable: Runnable? = null
+    private var pendingBufferReflowRunnable: Runnable? = null
+    private var isPinchScaling = false
 
     private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val maxFlingVelocityPx = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat() * 3f
@@ -602,6 +607,8 @@ class TerminalView @JvmOverloads constructor(
             private var lastSpan = 0f
 
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                isPinchScaling = true
+                pendingBufferReflowRunnable?.let { mainHandler.removeCallbacks(it) }
                 lastSpan = detector.currentSpan
                 return true
             }
@@ -621,10 +628,21 @@ class TerminalView @JvmOverloads constructor(
                 }
                 return true
             }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                isPinchScaling = false
+                pendingBufferReflowRunnable?.let { mainHandler.removeCallbacks(it) }
+                recalculateDimensions()
+                scheduleDebouncedPtyResize()
+                postInvalidateOnAnimation()
+            }
         })
     }
 
     private fun updateThemePaints() {
+        for (i in 0 until 256) {
+            cachedPalette256[i] = activeColorScheme.resolve256Color(i)
+        }
         cursorPaint.color = (activeColorScheme.cursorArgb and 0x00FF_FFFF) or 0xA600_0000.toInt()
         val visuals = TerminalColorSchemes.resolveSelectionVisuals(
             scheme = activeColorScheme,
@@ -817,6 +835,9 @@ class TerminalView @JvmOverloads constructor(
         mainHandler.removeCallbacks(cursorBlinkRunnable)
         mainHandler.removeCallbacks(scrollbarFadeRunnable)
         mainHandler.removeCallbacks(idleFrameRateCooldownRunnable)
+        pendingPtyResizeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingBufferReflowRunnable?.let { mainHandler.removeCallbacks(it) }
+        isPinchScaling = false
         scrollbarFadeAnimator?.cancel()
         scroller.forceFinished(true)
         altFlingActive = false
@@ -916,8 +937,45 @@ class TerminalView @JvmOverloads constructor(
         }
     }
 
+    private fun scheduleDebouncedBufferReflow() {
+        pendingBufferReflowRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            pendingBufferReflowRunnable = null
+            recalculateDimensions()
+            scheduleDebouncedPtyResize()
+            postInvalidateOnAnimation()
+        }
+        pendingBufferReflowRunnable = r
+        mainHandler.postDelayed(r, 120L)
+    }
+
+    private fun recalculateFontMetricsOnly() {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val metrics = resources.displayMetrics
+        fun spToPx(sp: Float): Float = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, metrics)
+        if (sizingMode == TerminalSizingMode.FIXED_COLUMNS && targetFixedColumns > 0) {
+            charWidthPx = w / targetFixedColumns.toFloat()
+            val proportionalFontSize = (charWidthPx / 0.60f).coerceIn(spToPx(6f), spToPx(36f))
+            actualFontSizePx = proportionalFontSize
+            textPaint.textSize = actualFontSizePx
+            charHeightPx = actualFontSizePx * 1.25f
+        } else {
+            actualFontSizePx = spToPx(fontSizeSp)
+            textPaint.textSize = actualFontSizePx
+            val measuredW = textPaint.measureText("M")
+            charWidthPx = if (measuredW > 0f) measuredW else actualFontSizePx * 0.6f
+            charHeightPx = actualFontSizePx * 1.25f
+        }
+    }
+
     fun recalculateDimensions() {
         if (isRecalculating) return
+        pendingBufferReflowRunnable?.let {
+            mainHandler.removeCallbacks(it)
+            pendingBufferReflowRunnable = null
+        }
         isRecalculating = true
         try {
             val w = width.toFloat()
@@ -1297,7 +1355,7 @@ class TerminalView @JvmOverloads constructor(
             return if (isForeground) activeColorScheme.foregroundArgb else 0
         }
         if (TerminalColorEncoding.isAnsiIndex(encoded)) {
-            return activeColorScheme.resolve256Color(TerminalColorEncoding.extractAnsiIndex(encoded))
+            return cachedPalette256[TerminalColorEncoding.extractAnsiIndex(encoded)]
         }
         return encoded
     }
@@ -1318,7 +1376,15 @@ class TerminalView @JvmOverloads constructor(
         val effectiveSubLinePx = if (isAltActive) 0f else subLineOffsetPx
         val extraTopRows = if (effectiveSubLinePx > 0.5f) 1 else 0
 
-        buffer.snapshotViewport(effectiveScrollOffset, snapshotState, extraTopRows = extraTopRows)
+        val snapshotAcquired = buffer.snapshotViewport(
+            effectiveScrollOffset,
+            snapshotState,
+            extraTopRows = extraTopRows,
+            waitLockTimeoutMs = 2L
+        )
+        if (!snapshotAcquired && redrawPending.compareAndSet(false, true)) {
+            postInvalidateOnAnimation()
+        }
         val visibleLines = snapshotState.rows
         val scrollbackSize = snapshotState.scrollbackSize
         val actualExtraTop = (snapshotState.activeRowCount - snapshotState.rowCount).coerceAtLeast(0)
@@ -1378,17 +1444,18 @@ class TerminalView @JvmOverloads constructor(
             val boldOv = highlightEntry?.boldOverride
             val ulOv = highlightEntry?.underlineOverride
 
-            // 阶段 1A：合并同行连续相同背景色并批绘制 drawRect
+            // 阶段 1A：合并同行连续相同背景色并批绘制 drawRect（单次读取 styleBits + LUT 加速）
             var bgRunColor = 0
             var bgRunStartX = 0f
             var bgRunEndX = 0f
             for (x in 0 until colCount) {
                 val posX = x * charWidthPx
-                val cellWidth = line.getWidth(x)
+                val styleBits = line.getStyleBits(x)
+                val cellWidth = styleBits and TerminalLine.STYLE_WIDTH_MASK
                 val cellW = if (cellWidth == 2) charWidthPx * 2f else charWidthPx
 
                 val ovBg = if (bgOv != null && x < bgOv.size) bgOv[x] else 0
-                val effectiveBg = if (line.isCellInverse(x)) {
+                val effectiveBg = if ((styleBits and TerminalLine.STYLE_INVERSE) != 0) {
                     val ovFg = if (fgOv != null && x < fgOv.size) fgOv[x] else 0
                     if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(x), isForeground = true)
                 } else {
@@ -1500,13 +1567,16 @@ class TerminalView @JvmOverloads constructor(
                 }
             }
 
+            val rowInSelection = isSelectionActive && currentGlobalLine in normStartLine..normEndLine
+            val maxScanCol = line.getTrimmedLength().coerceAtMost(colCount)
             var col = 0
-            while (col < colCount) {
-                val cellWidth = line.getWidth(col)
+            while (col < maxScanCol) {
+                val styleBits = line.getStyleBits(col)
+                val cellWidth = styleBits and TerminalLine.STYLE_WIDTH_MASK
                 val cellChar = line.getChar(col)
                 val cellSurrogate = line.getSurrogate(col)
-                val isCellInverse = line.isCellInverse(col)
-                val isCellSelected = isSelectionActive && currentGlobalLine in normStartLine..normEndLine &&
+                val isCellInverse = (styleBits and TerminalLine.STYLE_INVERSE) != 0
+                val isCellSelected = rowInSelection &&
                     isCellInSelection(currentGlobalLine, col, normStartLine, normStartCol, normEndLine, normEndCol)
                 val ovFg = if (fgOv != null && col < fgOv.size) fgOv[col] else 0
                 val rawFg = if (ovFg != 0) ovFg else resolveCellColor(line.getFgColor(col), isForeground = true)
@@ -1521,11 +1591,11 @@ class TerminalView @JvmOverloads constructor(
                 } else {
                     rawFg
                 }
-                if (line.isCellDim(col)) {
+                if ((styleBits and TerminalLine.STYLE_DIM) != 0) {
                     effectiveFg = (effectiveFg and 0x00FF_FFFF) or 0xAA00_0000.toInt()
                 }
                 if (isCellSelected) {
-                    val cellUnderlyingBg = if (line.isCellInverse(col)) rawFg else rawBg
+                    val cellUnderlyingBg = if (isCellInverse) rawFg else rawBg
                     val compositeSelBg = if (selectionVisuals.isInverse || cellUnderlyingBg == 0) {
                         selectionVisuals.compositeBgArgb
                     } else {
@@ -1538,10 +1608,12 @@ class TerminalView @JvmOverloads constructor(
                         isInverse = selectionVisuals.isInverse
                     )
                 }
-                val effectiveBold = (boldOv != null && col < boldOv.size && boldOv[col]) || line.isCellBold(col)
-                val effectiveUnderline = (ulOv != null && col < ulOv.size && ulOv[col]) || line.isCellUnderline(col)
-                val effectiveItalic = line.isCellItalic(col)
-                val effectiveStrike = line.isCellStrikethrough(col)
+                val effectiveBold = (boldOv != null && col < boldOv.size && boldOv[col]) ||
+                    (styleBits and TerminalLine.STYLE_BOLD) != 0
+                val effectiveUnderline = (ulOv != null && col < ulOv.size && ulOv[col]) ||
+                    (styleBits and TerminalLine.STYLE_UNDERLINE) != 0
+                val effectiveItalic = (styleBits and TerminalLine.STYLE_ITALIC) != 0
+                val effectiveStrike = (styleBits and TerminalLine.STYLE_STRIKETHROUGH) != 0
 
                 if (cellWidth == 1 && cellChar != ' ' && cellChar != '\u0000' && cellSurrogate == '\u0000') {
                     if (runLen > 0 && (

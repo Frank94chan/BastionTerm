@@ -4,12 +4,15 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import io.github.frank94chan.bastionterm.core.common.di.IoDispatcher
 import io.github.frank94chan.bastionterm.core.common.di.MonotonicClock
 import io.github.frank94chan.bastionterm.core.domain.repository.AppLockRepository
 import io.github.frank94chan.bastionterm.feature.terminal.model.SessionRecoveryStore
 import io.github.frank94chan.bastionterm.feature.terminal.model.TerminalSessionManager
 import io.github.frank94chan.bastionterm.service.TerminalSessionService
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -29,9 +32,15 @@ class BastionTermApplication : Application() {
     @Inject
     lateinit var monotonicClock: MonotonicClock
 
+    @Inject
+    @IoDispatcher
+    lateinit var ioDispatcher: CoroutineDispatcher
+
     override fun onCreate() {
         super.onCreate()
-        cleanupStaleExportCache()
+        sessionManager.scope.launch(ioDispatcher) {
+            cleanupStaleExportCache()
+        }
 
         TerminalSessionService.keepAlivePulseHandler = {
             sessionManager.performBackgroundKeepAliveTick()

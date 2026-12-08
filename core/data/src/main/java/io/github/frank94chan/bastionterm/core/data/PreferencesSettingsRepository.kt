@@ -3,6 +3,7 @@ package io.github.frank94chan.bastionterm.core.data
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import io.github.frank94chan.bastionterm.core.common.di.IoDispatcher
 import io.github.frank94chan.bastionterm.core.domain.repository.SettingsRepository
 import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
 import io.github.frank94chan.bastionterm.core.model.AppSettings
@@ -15,9 +16,13 @@ import io.github.frank94chan.bastionterm.core.model.TerminalFontDefaults
 import io.github.frank94chan.bastionterm.core.model.TerminalScrollbackDefaults
 import io.github.frank94chan.bastionterm.core.model.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -26,17 +31,40 @@ import javax.inject.Singleton
 @Singleton
 class PreferencesSettingsRepository @Inject constructor(
     @ApplicationContext context: Context,
-    private val json: Json
+    private val json: Json,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : SettingsRepository {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("app_settings_prefs", Context.MODE_PRIVATE)
+    private val repoScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val highlightRulesLock = Any()
+    @Volatile
+    private var highlightRulesInitialized = false
 
-    private val _highlightRulesFlow = MutableStateFlow(getHighlightRulesInternal())
+    private val _highlightRulesFlow = MutableStateFlow<List<HighlightRule>>(emptyList())
     override val highlightRulesFlow: StateFlow<List<HighlightRule>> = _highlightRulesFlow.asStateFlow()
 
     private val _settingsFlow = MutableStateFlow(getSettingsInternal())
     override val settingsFlow: StateFlow<AppSettings> = _settingsFlow.asStateFlow()
+
+    init {
+        repoScope.launch {
+            ensureHighlightRulesLoaded()
+        }
+    }
+
+    private fun ensureHighlightRulesLoaded(): List<HighlightRule> {
+        synchronized(highlightRulesLock) {
+            if (highlightRulesInitialized) {
+                return _highlightRulesFlow.value
+            }
+            val loaded = getHighlightRulesInternal()
+            highlightRulesInitialized = true
+            _highlightRulesFlow.value = loaded
+            return loaded
+        }
+    }
 
     private fun getSettingsInternal(): AppSettings {
         val backspaceModeStr = prefs.getString(KEY_DEFAULT_BACKSPACE_MODE, BackspaceMode.DEL_ASCII_127.name)
@@ -190,13 +218,16 @@ class PreferencesSettingsRepository @Inject constructor(
         )
     }
 
-    override fun getHighlightRules(): List<HighlightRule> = getHighlightRulesInternal()
+    override fun getHighlightRules(): List<HighlightRule> = ensureHighlightRulesLoaded()
 
     override fun saveHighlightRules(rules: List<HighlightRule>) {
         try {
             val rawJson = json.encodeToString(rules)
             prefs.edit { putString(KEY_HIGHLIGHT_RULES, rawJson) }
-            _highlightRulesFlow.value = rules
+            synchronized(highlightRulesLock) {
+                highlightRulesInitialized = true
+                _highlightRulesFlow.value = rules
+            }
         } catch (_: Exception) {
         }
     }

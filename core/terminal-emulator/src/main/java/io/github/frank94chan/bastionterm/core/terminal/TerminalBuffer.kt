@@ -1,6 +1,7 @@
 package io.github.frank94chan.bastionterm.core.terminal
 
 import java.util.Arrays
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
@@ -434,6 +435,7 @@ class TerminalBuffer(
     private val lock = ReentrantLock()
     private val scrollback = CircularLineBuffer(maxScrollback)
     private val linePool = TerminalLinePool(maxPoolSize = 512)
+    private var totalScrollbackEvictions = 0L
 
     private var primaryScreenLines = Array(rows) { TerminalLine.createBlank(columns) }
     private var alternateScreenLines = Array(rows) { TerminalLine.createBlank(columns) }
@@ -714,6 +716,9 @@ class TerminalBuffer(
             val topLine = screenLines[0]
             if (!isAlternateBufferActive) {
                 val evicted = scrollback.addReturningEvicted(topLine)
+                if (evicted != null) {
+                    totalScrollbackEvictions++
+                }
                 val replacement = evicted?.apply { reset(columns) } ?: linePool.obtain(columns)
                 for (i in 0 until rows - 1) {
                     screenLines[i] = screenLines[i + 1]
@@ -941,21 +946,20 @@ class TerminalBuffer(
         return sb.toString()
     }
 
-    fun getAllText(trimTrailingBlankLines: Boolean = true): String = withBufferLock {
-        val logicalLines = getLogicalLinesSnapshotLocked(trimTrailingBlankLines)
-        logicalLines.joinToString("\n")
+    fun getAllText(trimTrailingBlankLines: Boolean = true): String {
+        val logicalLines = getLogicalLinesSnapshot(trimTrailingBlankLines)
+        return logicalLines.joinToString("\n")
     }
 
     /**
-     * 单次持锁直出逻辑换行行列表（将 isWrapped=true 的物理折行拼接为同一逻辑行），
-     * 供全量缓冲区编辑器在后台线程瞬间加载与 LazyColumn 按行虚拟化渲染使用。
+     * 仅提取末尾至多 [maxLines] 条逻辑行文本，供容灾快照恢复使用，
+     * 避免在 20,000 行缓冲区上全量拼接后再取尾部造成的锁阻塞与 GC 尖刺。
      */
-    fun getLogicalLinesSnapshot(trimTrailingBlankLines: Boolean = true): List<String> = withBufferLock {
-        getLogicalLinesSnapshotLocked(trimTrailingBlankLines)
-    }
-
-    private fun getLogicalLinesSnapshotLocked(trimTrailingBlankLines: Boolean): List<String> {
+    fun getTailText(maxLines: Int = 80, trimTrailingBlankLines: Boolean = true): String = withBufferLock {
+        if (maxLines <= 0) return@withBufferLock ""
         val total = scrollback.size + rows
+        if (total <= 0) return@withBufferLock ""
+
         var lastNonEmpty = total - 1
         if (trimTrailingBlankLines) {
             while (lastNonEmpty >= 0) {
@@ -966,29 +970,115 @@ class TerminalBuffer(
                 lastNonEmpty--
             }
         }
-        val limit = if (trimTrailingBlankLines) (lastNonEmpty + 1).coerceAtLeast(0) else total
-        if (limit <= 0) return emptyList()
+        if (lastNonEmpty < 0) return@withBufferLock ""
 
-        val result = ArrayList<String>(limit)
-        val currentLogical = StringBuilder(columns)
-        for (i in 0 until limit) {
-            val line = getLineLocked(i)
-            val trimmedLen = line?.getTrimmedLength() ?: 0
-            if (line != null && trimmedLen > 0) {
-                val chars = line.chars
-                val surr = line.surrogates
-                for (col in 0 until trimmedLen) {
-                    if (line.getWidth(col) == 0) continue
-                    currentLogical.append(chars[col])
-                    val s = surr[col]
-                    if (s != '\u0000') {
-                        currentLogical.append(s)
+        val collectedLogical = ArrayList<String>(minOf(maxLines, lastNonEmpty + 1))
+        var idx = lastNonEmpty
+        val segmentBuf = StringBuilder(columns)
+        while (idx >= 0 && collectedLogical.size < maxLines) {
+            // 追溯当前逻辑行的起始物理行（向前回溯连续 isWrapped == true 的行）
+            var startIdx = idx
+            while (startIdx > 0 && getLineLocked(startIdx - 1)?.isWrapped == true) {
+                startIdx--
+            }
+            segmentBuf.setLength(0)
+            for (p in startIdx..idx) {
+                val line = getLineLocked(p)
+                val trimmedLen = line?.getTrimmedLength() ?: 0
+                if (line != null && trimmedLen > 0) {
+                    val chars = line.chars
+                    val surr = line.surrogates
+                    for (col in 0 until trimmedLen) {
+                        if (line.getWidth(col) == 0) continue
+                        segmentBuf.append(chars[col])
+                        val s = surr[col]
+                        if (s != '\u0000') {
+                            segmentBuf.append(s)
+                        }
                     }
                 }
             }
-            if (line?.isWrapped != true || i == limit - 1) {
-                result.add(currentLogical.toString())
-                currentLogical.setLength(0)
+            collectedLogical.add(segmentBuf.toString())
+            idx = startIdx - 1
+        }
+        collectedLogical.reverse()
+        collectedLogical.joinToString("\n")
+    }
+
+    /**
+     * 分片让锁抽取逻辑换行行列表（将 isWrapped=true 的物理折行拼接为同一逻辑行）：
+     * - 通过 [totalScrollbackEvictions] 绝对行坐标跨让锁断点对齐；
+     * - 遇到 UI/IO 等待者时按片让锁，避免 20,000 行全量加载或导出时饿死渲染帧。
+     */
+    fun getLogicalLinesSnapshot(trimTrailingBlankLines: Boolean = true): List<String> {
+        val result = ArrayList<String>()
+        val currentLogical = StringBuilder(columns)
+        var nextAbsIndex = -1L
+        var lastLineWasWrapped = false
+        var lastTotal = 0
+
+        while (true) {
+            var shouldContinue = false
+            lock.lock()
+            try {
+                val baseAbs = totalScrollbackEvictions
+                val total = scrollback.size + rows
+                lastTotal = total
+                if (nextAbsIndex < 0L) {
+                    nextAbsIndex = baseAbs
+                }
+                val startIdx = (nextAbsIndex - baseAbs).coerceAtLeast(0L).toInt()
+                if (startIdx >= total) {
+                    if (currentLogical.isNotEmpty() || (lastLineWasWrapped && total > 0)) {
+                        result.add(currentLogical.toString())
+                        currentLogical.setLength(0)
+                    }
+                    break
+                }
+
+                var i = startIdx
+                var processedInChunk = 0
+                while (i < total) {
+                    val line = getLineLocked(i)
+                    val trimmedLen = line?.getTrimmedLength() ?: 0
+                    if (line != null && trimmedLen > 0) {
+                        val chars = line.chars
+                        val surr = line.surrogates
+                        for (col in 0 until trimmedLen) {
+                            if (line.getWidth(col) == 0) continue
+                            currentLogical.append(chars[col])
+                            val s = surr[col]
+                            if (s != '\u0000') {
+                                currentLogical.append(s)
+                            }
+                        }
+                    }
+                    lastLineWasWrapped = line?.isWrapped == true
+                    if (!lastLineWasWrapped || i == total - 1) {
+                        result.add(currentLogical.toString())
+                        currentLogical.setLength(0)
+                        lastLineWasWrapped = false
+                    }
+                    i++
+                    processedInChunk++
+                    if (i < total && processedInChunk >= READ_CHUNK_YIELD_LINES && lock.hasQueuedThreads()) {
+                        nextAbsIndex = baseAbs + i
+                        shouldContinue = true
+                        break
+                    }
+                }
+                if (!shouldContinue) {
+                    break
+                }
+            } finally {
+                lock.unlock()
+            }
+            Thread.yield()
+        }
+
+        if (trimTrailingBlankLines && result.isNotEmpty() && lastTotal >= 0) {
+            while (result.isNotEmpty() && result.last().isBlank()) {
+                result.removeAt(result.lastIndex)
             }
         }
         return result
@@ -1046,53 +1136,81 @@ class TerminalBuffer(
     )
 
     /**
-     * 轻量级终端搜索文本抽取：仅读取有内容行，避免 [getAllLines] 对最多 5,000+ 行做全对象深拷贝触发 GC 卡顿。
+     * 轻量级分片让锁终端搜索文本抽取：仅读取有内容行，且遇到 UI/IO 等待者时按片释放写锁，
+     * 避免对最多 20,000 行全量扫描期间长期阻塞渲染与接收线程。
      */
-    fun snapshotNonBlankSearchLines(): List<SearchLineSnapshot> = withBufferLock {
-        val sbSize = scrollback.size
-        val total = sbSize + rows
+    fun snapshotNonBlankSearchLines(): List<SearchLineSnapshot> {
         val results = ArrayList<SearchLineSnapshot>()
         val sb = StringBuilder(columns)
-        for (lineIdx in 0 until total) {
-            val line = if (lineIdx < sbSize) {
-                scrollback[lineIdx]
-            } else {
-                screenLines[lineIdx - sbSize]
-            }
-            val cols = line.columnCount
-            if (cols <= 0 || line.getTrimmedLength() <= 0) continue
+        var nextAbsIndex = -1L
 
-            sb.setLength(0)
-            val colMap = IntArray(cols)
-            val colEndMap = IntArray(cols)
-            var charCount = 0
-            val lineChars = line.chars
-            val lineStyles = line.styleBits
-            for (col in 0 until cols) {
-                val width = lineStyles[col] and TerminalLine.STYLE_WIDTH_MASK
-                if (width != 0) {
-                    colMap[charCount] = col
-                    colEndMap[charCount] = (col + (if (width == 2) 2 else 1)).coerceAtMost(cols)
-                    charCount++
-                    val c = lineChars[col]
-                    sb.append(if (c == '\u0000') ' ' else c)
+        while (true) {
+            var shouldContinue = false
+            lock.lock()
+            try {
+                val baseAbs = totalScrollbackEvictions
+                val sbSize = scrollback.size
+                val total = sbSize + rows
+                if (nextAbsIndex < 0L) {
+                    nextAbsIndex = baseAbs
                 }
+                var lineIdx = (nextAbsIndex - baseAbs).coerceAtLeast(0L).toInt()
+                var processedInChunk = 0
+                while (lineIdx < total) {
+                    val line = if (lineIdx < sbSize) {
+                        scrollback[lineIdx]
+                    } else {
+                        screenLines[lineIdx - sbSize]
+                    }
+                    val cols = line.columnCount
+                    if (cols > 0 && line.getTrimmedLength() > 0) {
+                        sb.setLength(0)
+                        val colMap = IntArray(cols)
+                        val colEndMap = IntArray(cols)
+                        var charCount = 0
+                        val lineChars = line.chars
+                        val lineStyles = line.styleBits
+                        for (col in 0 until cols) {
+                            val width = lineStyles[col] and TerminalLine.STYLE_WIDTH_MASK
+                            if (width != 0) {
+                                colMap[charCount] = col
+                                colEndMap[charCount] = (col + (if (width == 2) 2 else 1)).coerceAtMost(cols)
+                                charCount++
+                                val c = lineChars[col]
+                                sb.append(if (c == '\u0000') ' ' else c)
+                            }
+                        }
+                        val text = sb.toString()
+                        if (text.isNotBlank()) {
+                            results.add(
+                                SearchLineSnapshot(
+                                    lineIndex = lineIdx,
+                                    text = text,
+                                    colMap = colMap,
+                                    colEndMap = colEndMap,
+                                    charCount = charCount,
+                                    cols = cols
+                                )
+                            )
+                        }
+                    }
+                    lineIdx++
+                    processedInChunk++
+                    if (lineIdx < total && processedInChunk >= READ_CHUNK_YIELD_LINES && lock.hasQueuedThreads()) {
+                        nextAbsIndex = baseAbs + lineIdx
+                        shouldContinue = true
+                        break
+                    }
+                }
+                if (!shouldContinue) {
+                    break
+                }
+            } finally {
+                lock.unlock()
             }
-            val text = sb.toString()
-            if (text.isNotBlank()) {
-                results.add(
-                    SearchLineSnapshot(
-                        lineIndex = lineIdx,
-                        text = text,
-                        colMap = colMap,
-                        colEndMap = colEndMap,
-                        charCount = charCount,
-                        cols = cols
-                    )
-                )
-            }
+            Thread.yield()
         }
-        results
+        return results
     }
 
     fun getAllLines(): List<TerminalLine> = withBufferLock {
@@ -1153,57 +1271,75 @@ class TerminalBuffer(
     fun snapshotViewport(
         scrollOffset: Int,
         dest: ViewportSnapshotState,
-        extraTopRows: Int = 0
-    ) = withBufferLock {
-        val sbSize = scrollback.size
-        val clampedOffset = if (isAlternateBufferActive) 0 else scrollOffset.coerceIn(0, sbSize)
-        val baseStartIndex = (sbSize - clampedOffset).coerceIn(0, sbSize)
-        val actualExtraTop = if (isAlternateBufferActive) 0 else extraTopRows.coerceIn(0, baseStartIndex)
-        val startIndex = baseStartIndex - actualExtraTop
-        val totalRenderRows = rows + actualExtraTop
-
-        while (dest.rows.size < totalRenderRows) {
-            dest.rows.add(TerminalLine.createBlank(columns))
-            dest.sourceLineIds.add(-1L)
-        }
-        while (dest.rows.size > totalRenderRows) {
-            dest.rows.removeAt(dest.rows.size - 1)
-            dest.sourceLineIds.removeAt(dest.sourceLineIds.size - 1)
-        }
-
-        for (i in 0 until totalRenderRows) {
-            val globalIdx = startIndex + i
-            val srcLine: TerminalLine? = if (isAlternateBufferActive) {
-                if (i in 0 until rows) alternateScreenLines[i] else null
-            } else if (globalIdx < sbSize) {
-                scrollback[globalIdx]
-            } else {
-                val screenIdx = globalIdx - sbSize
-                if (screenIdx in 0 until rows) screenLines[screenIdx] else null
-            }
-            val slot = dest.rows[i]
-            if (srcLine == null) {
-                if (dest.sourceLineIds[i] != -1L || slot.columnCount != columns) {
-                    slot.reset(columns)
-                    dest.sourceLineIds[i] = -1L
-                }
-            } else {
-                val cachedId = dest.sourceLineIds[i]
-                if (cachedId != srcLine.lineId || slot.version != srcLine.version || slot.columnCount != srcLine.columnCount) {
-                    slot.copyFrom(srcLine)
-                    dest.sourceLineIds[i] = srcLine.lineId
-                }
+        extraTopRows: Int = 0,
+        waitLockTimeoutMs: Long = -1L
+    ): Boolean {
+        val acquired = if (waitLockTimeoutMs < 0L) {
+            lock.lock()
+            true
+        } else {
+            try {
+                lock.tryLock(waitLockTimeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
             }
         }
+        if (!acquired) return false
+        try {
+            val sbSize = scrollback.size
+            val clampedOffset = if (isAlternateBufferActive) 0 else scrollOffset.coerceIn(0, sbSize)
+            val baseStartIndex = (sbSize - clampedOffset).coerceIn(0, sbSize)
+            val actualExtraTop = if (isAlternateBufferActive) 0 else extraTopRows.coerceIn(0, baseStartIndex)
+            val startIndex = baseStartIndex - actualExtraTop
+            val totalRenderRows = rows + actualExtraTop
 
-        dest.scrollbackSize = if (isAlternateBufferActive) 0 else sbSize
-        dest.cursorX = cursorX
-        dest.cursorY = cursorY
-        dest.cursorVisible = cursorVisible
-        dest.columns = columns
-        dest.rowCount = rows
-        dest.activeRowCount = totalRenderRows
-        dest.startGlobalIndex = startIndex
+            while (dest.rows.size < totalRenderRows) {
+                dest.rows.add(TerminalLine.createBlank(columns))
+                dest.sourceLineIds.add(-1L)
+            }
+            while (dest.rows.size > totalRenderRows) {
+                dest.rows.removeAt(dest.rows.size - 1)
+                dest.sourceLineIds.removeAt(dest.sourceLineIds.size - 1)
+            }
+
+            for (i in 0 until totalRenderRows) {
+                val globalIdx = startIndex + i
+                val srcLine: TerminalLine? = if (isAlternateBufferActive) {
+                    if (i in 0 until rows) alternateScreenLines[i] else null
+                } else if (globalIdx < sbSize) {
+                    scrollback[globalIdx]
+                } else {
+                    val screenIdx = globalIdx - sbSize
+                    if (screenIdx in 0 until rows) screenLines[screenIdx] else null
+                }
+                val slot = dest.rows[i]
+                if (srcLine == null) {
+                    if (dest.sourceLineIds[i] != -1L || slot.columnCount != columns) {
+                        slot.reset(columns)
+                        dest.sourceLineIds[i] = -1L
+                    }
+                } else {
+                    val cachedId = dest.sourceLineIds[i]
+                    if (cachedId != srcLine.lineId || slot.version != srcLine.version || slot.columnCount != srcLine.columnCount) {
+                        slot.copyFrom(srcLine)
+                        dest.sourceLineIds[i] = srcLine.lineId
+                    }
+                }
+            }
+
+            dest.scrollbackSize = if (isAlternateBufferActive) 0 else sbSize
+            dest.cursorX = cursorX
+            dest.cursorY = cursorY
+            dest.cursorVisible = cursorVisible
+            dest.columns = columns
+            dest.rowCount = rows
+            dest.activeRowCount = totalRenderRows
+            dest.startGlobalIndex = startIndex
+            return true
+        } finally {
+            lock.unlock()
+        }
     }
 
     fun getVisibleRows(scrollOffset: Int = 0): List<Array<TerminalCell>> = withBufferLock {
@@ -1384,6 +1520,7 @@ class TerminalBuffer(
         val screenStart = (totalLines - newRows).coerceAtLeast(0)
 
         scrollback.clear()
+        totalScrollbackEvictions = 0L
         if (screenStart > 0) {
             val scrollbackStart = (screenStart - maxScrollback).coerceAtLeast(0)
             for (idx in scrollbackStart until screenStart) {
@@ -1463,5 +1600,9 @@ class TerminalBuffer(
         this.cursorX = cursorX.coerceIn(0, columns - 1)
         scrollTop = 0
         scrollBottom = rows - 1
+    }
+
+    private companion object {
+        private const val READ_CHUNK_YIELD_LINES = 512
     }
 }
