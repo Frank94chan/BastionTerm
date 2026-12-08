@@ -5,7 +5,7 @@ package io.github.frank94chan.bastionterm.core.model
  */
 object AppVersion {
     const val APP_NAME = "BastionTerm"
-    var versionName: String = "0.1.2"
+    var versionName: String = "0.1.3"
     var versionCode: Int = 1
     const val RELEASE_CHANNEL = "正式首发版 (Release)"
     const val TARGET_PLATFORM = "Android 16+ Exclusive (API 36+)"

@@ -1,6 +1,6 @@
 # BastionTerm 工作站 —— 完整软件使用说明书与操作手册
 
-> **软件版本**：v0.1.2 (Android 16+ 独占定制版 / API 36+)  
+> **软件版本**：v0.1.3 (Android 16+ 独占定制版 / API 36+)  
 > **适用平台**：Android 16+ (手机 / 折叠屏 / 平板)  
 > **安全标准**：SQLCipher 4.20.0 军工级全库加密 / Android Keystore 硬件隔离 / TOFU HostKey 防中间人校验 / Argon2id E2EE 备份  
 > **最后修订**：2026 年 12 月

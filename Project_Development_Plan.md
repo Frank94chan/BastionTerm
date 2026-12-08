@@ -137,10 +137,10 @@ graph TD
 - **SOCKS5 与 SFTP 断点续传校验**：支持本地/远程/动态端口转发与 SFTP 大文件 `RESUME` 前 `InputStream.skip(offset)` 偏移校验。
 
 ### 3.2 维度二：终端模拟器核心引擎与高吞吐渲染
-- **有状态 UTF-8 复用解码与分片协作锁 (`TerminalParser.kt` / `TerminalBuffer.kt`)**：内置可复用 `ByteBuffer`/`CharBuffer` 的 `CharsetDecoder` 增量解码与残余字节缓冲，并将 `onDecodedText` 直通录像；将粗粒度内置锁改造为支持 `hasQueuedLockWaiters()` 探测的 `ReentrantLock`，在 `State.NORMAL` 新增连续可打印 ASCII 批写入快路径（`writeAsciiSpanLocked`）与 `UnicodeWidth` ASCII 快路径，大流量每 2048 字符主动协同让锁让渡 UI VSync 取帧，且 `onBell`/`onResponse` 回调全面移出缓冲锁外。
+- **有状态 UTF-8 复用解码与分片协作锁 (`TerminalParser.kt` / `TerminalBuffer.kt`)**：内置可复用 `ByteBuffer`/`CharBuffer` 的 `CharsetDecoder` 增量解码与残余字节缓冲，并将 `onDecodedText` 接入异步队列化 `AsciinemaRecorder`；将粗粒度内置锁改造为支持 `hasQueuedLockWaiters()` 探测的 `ReentrantLock` 协作锁并辅以 `snapshotViewport` 短超时 `tryLock` 防主线程卡顿，在 `State.NORMAL` 新增连续可打印 ASCII 批写入快路径（`writeAsciiSpanLocked`）与 `UnicodeWidth` ASCII 快路径，大流量每 512 字符与长扫描每 512 行主动协同让锁让渡 UI VSync 取帧，且 `onBell`/`onResponse` 回调全面移出缓冲锁外；新增 `getTailText(80)` 精准抽取末尾快照。
 - **紧凑原始数组行存储与零分配视口 (`TerminalBuffer.kt` / `TerminalView.kt`)**：
   - 将 `TerminalLine` 从传统 11 字段 `TerminalCell` 对象数组重构为 5 组扁平原始数组（`chars`/`surrogates`/`fgColors`/`bgColors`/`styleBits`），配合 `CircularLineBuffer` 与 `TerminalLinePool` 行池化复用，`reset()` 与 `snapshotViewport` 退化为 `Arrays.fill` / `System.arraycopy`，稳态大幅削减 ART GC 扫堆压力；
-  - `onDraw` 直接读取原始数组合并同行同色背景 `drawRect` 与 Run 合并文本绘制，并支持 512 行级 `LruCache`（带正则步数熔断防 ReDoS）以及基于行有序游标的 `O(log N)` 搜索高亮；后台搜索基于 `snapshotNonBlankSearchLines()` 在 `Dispatchers.Default` 异步执行且不抢夺用户视口滚动。
+  - `onDraw` 结合 256 色静态 LUT 与尾部空白列裁剪合并同行同色背景 `drawRect` 与 Run 合并文本绘制，并将正则高亮（带步数熔断防 ReDoS）下沉至后台单线程去重队列、`LruCache` 仅在主线程做 O(1) 查表，支持双指捏合缩放延后重排（`onScaleEnd` / 120ms 防抖）及基于行有序游标的 `O(log N)` 搜索高亮；后台搜索基于 `snapshotNonBlankSearchLines()` 在 `Dispatchers.Default` 异步执行且不抢夺用户视口滚动。
 - **Termux 同款无联想输入法与 Gboard 兼容**：默认 `EN` 模式使用 `InputType.TYPE_NULL` + `IME_FLAG_FORCE_ASCII` 消除英文联想与候选缓冲，同时兼容 Gboard 工具栏 `📋` 粘贴、`performContextMenuAction`/`commitContent` 与多行 Bracketed Paste 安全包装；底栏左侧 `KEYBOARD` 按钮合并单击显隐与长按 `EN / 中/EN` 模式切换，多标签页关闭按钮热区扩大至 `36.dp`。
 
 ### 3.3 维度三：Android 系统特性与进程级后台保活
@@ -206,9 +206,9 @@ graph TD
 > 2. **USB OTG 串口 / Telnet (含 TLS) / 本地沙盒 Shell**：集成 `usb-serial-for-android:3.12.0` 与 Room 持久化扩展字段，支持设备扫描、VID/PID/SN 绑定与 Android 16 显式权限交互；支持 RFC IAC/NAWS/TTYPE Telnet 及可选 TLS（轻量警告横幅不阻塞接入）与 `/system/bin/sh -i` 沙盒 Shell；非 SSH2 会话自动收起/禁用 SFTP 与端口转发入口。
 > 3. **平板大屏折叠双栏工作台 & TopAppBar RTT HUD**：基于 `WindowLayoutMetrics` (`>= 840.dp`) 实现可折叠 340dp 主机资产栏 + 终端工作区，并在 TopAppBar 嵌入严格遵守单行铁律的 `TerminalRttHudPill` 实时状态胶囊与诊断详情窗。
 
-> **v0.1.2 专项安全加固与交互性能升级**：
-> - **P0–P3 全链路安全审计整改**：锁屏提升为不可取消独立全屏 `Dialog` 并借助 `WindowInspector` 全应用窗口强制同步 `FLAG_SECURE`；SAF 抑锁窗口改用 `MonotonicClock` 30s 有界计时；主机编辑/全局设置生物识别开关强制鉴权；SFTP 路径遍历校验拦截 `..` 与控制字符；SOCKS5 阻断 IPv4/IPv6 通配符绑定并限流并发数；SQLCipher 原始密钥与 SSH 私钥口令消除多余中间 `String` 分配并即时物理擦除；Mosh 实装 64 位抗重放滑窗；高亮正则加装步数熔断防 ReDoS；修复 Bracketed Paste / OSC 0/2 控制序列与 Bidi 字符注入，定时清理 24h 过期临时导出缓存，仅保留私钥复制 `EXTRA_IS_SENSITIVE`。
-> - **终端输入体验与缓冲区性能重构**：分离搜索主动跳转与后台输出重算并锚定匹配索引、打通搜索栏与终端双向 IME 焦点切换；默认 `EN` 模式切换为 Termux 同款 `TYPE_NULL` 并补全 Gboard 剪贴板粘贴分发；`ExtraKeysBar` 左侧键盘键合并 `EN / 中/EN` 长按切换；重构 `TerminalLine` 扁平原始数组存储与 `ReentrantLock` 分片让锁、ASCII 批写与 `onDraw` 背景合批绘制；新增全局可配 `terminalMaxScrollbackLines`（2K/5K/10K/20K），并将 `TerminalBufferEditorDialog` 升级为后台异步直出逻辑行 + `LazyColumn` 虚拟化逐行渲染（修复折行行号错位与 5036 行截断，实现两万行秒开与 120Hz 流畅缩放）。
+> **v0.1.3 专项安全加固、网络低延迟与全链路性能优化**：
+> - **P0–P3 全链路安全审计整改**：锁屏提升为不可取消独立全屏 `Dialog` 并借助 `WindowInspector` 全应用窗口强制同步 `FLAG_SECURE`；SAF 抑锁窗口改用 `MonotonicClock` 30s 有界计时；主机编辑/全局设置生物识别开关强制鉴权；SFTP 路径遍历校验拦截 `..` 与控制字符；SOCKS5 阻断 IPv4/IPv6 通配符绑定并限流并发数；SQLCipher 原始密钥与 SSH 私钥口令消除多余中间 `String` 分配并即时物理擦除；Mosh 实装 64 位抗重放滑窗；高亮正则加装步数熔断防 ReDoS；修复 Bracketed Paste / OSC 0/2 控制序列与 Bidi 字符注入，后台协程定时清理 24h 过期临时导出缓存，仅保留私钥复制 `EXTRA_IS_SENSITIVE`。
+> - **终端输入体验、网络交互延迟与全链路性能优化**：分离搜索主动跳转与后台输出重算并锚定匹配索引、打通搜索栏与终端双向 IME 焦点切换；默认 `EN` 模式切换为 Termux 同款 `TYPE_NULL` 并补全 Gboard 剪贴板粘贴分发；`ExtraKeysBar` 左侧键盘键合并 `EN / 中/EN` 长按切换；重构 `TerminalLine` 扁平原始数组存储、非阻塞 `tryLock` 视口采样、`getTailText(80)` 容灾精准截尾、256 色静态 LUT、`onDraw` 尾部空白裁剪、后台单线程异步正则高亮与双指捏合缩放延后重排，并将 `WindowInsets.ime` 与 `AndroidView` 回调隔离开来消除动画期整页重组；新增全局可配 `terminalMaxScrollbackLines`（2K/5K/10K/20K）与 `LazyColumn` 虚拟化全量编辑器；网络层启用 SSH 低延迟 Socket 工厂（`TCP_NODELAY`/`IPTOS_LOWDELAY`/64KB RCVBUF）、写操作合并队列、16KB Telnet 读缓冲，以及在前/后台保活脉冲中跳过活跃流量窗口内的同步 `sendKeepAlive` 探测；异步化 `AsciinemaRecorder` 写入与冷启动/列表页后台 IO 检查。
 
 ### Phase 5+ 远期展望
 1. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。

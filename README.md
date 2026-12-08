@@ -2,7 +2,7 @@
 
 [![Android 16+ Exclusive](https://img.shields.io/badge/Android-16%2B%20(API%2036%2B)%20Exclusive-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![CI](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml/badge.svg)](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.1.2%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
+[![Release](https://img.shields.io/badge/Release-v0.1.3%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Java](https://img.shields.io/badge/JDK-25-orange?style=flat-square&logo=openjdk&logoColor=white)](https://openjdk.org)
 [![Gradle](https://img.shields.io/badge/Gradle-9.9.2-02303A?style=flat-square&logo=gradle&logoColor=white)](https://gradle.org)
@@ -32,8 +32,8 @@
 - **有状态 UTF-8 增量解码**：内置带残余字节缓冲的 `CharsetDecoder` 状态机，彻底攻克 4096B 网络分包边界处 3~4 字节汉字与 Emoji 截断为乱码（`U+FFFD`）的行业历史痛点。
 - **内存溢出硬上限防御**：针对恶意未闭合 CSI / OSC 转义序列或 `cat` 二进制流，设置硬性安全上限（CSI $\le 256$ 字节，OSC $\le 4096$ 字节），超限自动熔断丢弃，杜绝 OOM 崩溃。
 - **扁平原始数组行缓冲与零对象快照 (`TerminalBuffer`)**：摒弃传统的 60 万+ `TerminalCell` 堆对象模型，在 `TerminalLine` 内部采用 5 组紧凑原始类型数组（`CharArray`/`IntArray` 位域编码宽字符与 SGR 样式），配合 `CircularLineBuffer` 环形复用池、`Arrays.fill` / `System.arraycopy` 块拷贝与轻量 `snapshotNonBlankSearchLines()`，大幅降低 ART GC 扫描压力。
-- **分片协作锁与 ASCII 批写加速 (`TerminalParser`)**：采用可检测渲染等待线程的 `ReentrantLock` 协作锁，在连续大块吞吐时每 2048 字符按需让锁让渡 UI VSync 取帧，并将响铃/DSR 网络回写移出锁外；内置 UTF-8 复用解码缓冲、`UnicodeWidth` ASCII 快路径、连续 ASCII 整段批写入（`writeAsciiSpanLocked`）与 16KB IO 读缓冲。
-- **Run 批量合并绘制与高帧搜索渲染 (`TerminalView`)**：硬件加速绘制链路支持同行连续前/背景色及文本样式 Run 合批绘制、按行二分游标高亮搜索匹配（零逐格全表扫描）与后台协同防抖搜词；搜索定位与命令行输入解耦，后台输出静默重算计数与高亮而不抢夺当前视口滚动位置。
+- **分片协作锁与低延迟读写架构 (`TerminalParser` & `SshSession`)**：采用可检测渲染等待线程的 `ReentrantLock` 协作锁与非阻塞 `tryLock` 视口采样，在连续大块吞吐时每 512 字符及长扫描每 512 行按需让锁让渡 UI VSync 取帧，并将响铃/DSR 网络回写移出锁外；内置 UTF-8 复用解码缓冲、`UnicodeWidth` ASCII 快路径、连续 ASCII 整段批写入（`writeAsciiSpanLocked`）、16KB SSH/Telnet 读缓冲、SSH 低延迟 `TCP_NODELAY`/`IPTOS_LOWDELAY` Socket 工厂、写入合并队列及活跃流量期间跳过保活/RTT 探测；`AsciinemaRecorder` 采用后台有界队列异步刷盘。
+- **Run 批量合并绘制、后台异步高亮与捏合平滑缩放 (`TerminalView`)**：硬件加速绘制链路支持 256 色静态 LUT、空白尾部裁剪、同行连续前/背景色及文本样式 Run 合批绘制、后台单线程去重队列异步执行高亮正则匹配（首帧零阻塞）、按行二分游标高亮搜索匹配（零逐格全表扫描）与双指捏合缩放延后重排（`onScaleEnd` / 120ms 防抖后再重排缓冲区）；搜索定位与命令行输入解耦，`TerminalScreen` 通过 `derivedStateOf` 隔离键盘动画帧重组。
 - **高精度长按划词选择与双向拖拽手柄 (`TerminalSelectionToolbar`)**：
   - 长按终端字符触发触觉震动反馈，自动识别单词边界并进入高亮划选模式；
   - 双向图针拖拽手柄（Start/End Handles），支持精准划选任意字符与多行输出；
@@ -86,7 +86,7 @@
   - 重写 `Service.onTimeout()` 实现优雅安全降级，持有 `WakeLock` 与 `WifiLock` 双锁，锁屏或切后台网络连接持久不灭；
   - 适配主流 OEM（小米 HyperOS、OPPO ColorOS、vivo OriginOS、华为 HarmonyOS）后台自启动与电池白名单引导。
 - **系统低内存杀进程（LMKD）密文快照恢复**：
-  - `BastionTermApplication` 进程级托管会话与 Keystore AES-256-GCM 异步加密的终端历史尾行快照（`session_recovery_snapshot.enc`）；冷启动在非活跃只读态恢复离线历史标签页并提供分隔横幅与“一键重连全部/清理快照”操作条，绝不擅自静默外连。
+  - `BastionTermApplication` 进程级托管会话与 Keystore AES-256-GCM 异步加密的终端历史尾行快照（`session_recovery_snapshot.enc`，通过 `getTailText(80)` 直取末尾避免全量拷贝），并将冷启动过期导出缓存清理、高亮规则 JSON 解析及电池白名单状态检查移至后台 IO；冷启动在非活跃只读态恢复离线历史标签页并提供分隔横幅与“一键重连全部/清理快照”操作条，绝不擅自静默外连。
 - **Termux 同款无联想纯英文终端键盘 + 合并切换按键**：默认 `EN` 模式参考 Termux 使用 `InputType.TYPE_NULL` + `IME_FLAG_FORCE_ASCII`，彻底消除 Gboard 英文词语联想与候选词缓冲并支持 Gboard 工具栏 `📋` 粘贴与 `performContextMenuAction`/`commitContent`；底栏左侧键盘按钮支持**单击唤起/收起软键盘、长按切换 `EN` / `中/EN` 拼音输入**；`TerminalFontRepository` 供主机配置与终端视图全局复用，支持 SAF 安全校验导入 `.ttf/.otf` 自定义编程字体。
 - **UI 防变形铁律 (AGENTS.md 第 7.1 节)**：
   - 所有微标（Badge/Chip/Tag）必须显式声明 `maxLines = 1` 与 `softWrap = false`，杜绝汉字折行撑高容器导致的布局走样；同行左侧长文本强制声明权重与省略。
