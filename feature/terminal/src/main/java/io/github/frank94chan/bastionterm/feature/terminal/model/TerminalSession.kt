@@ -110,6 +110,8 @@ class TerminalSession(
     val hasBackgroundAlert: Boolean
         get() = hasUnreadOutput || hasPendingBell
     internal val keepAliveProbeInFlight = AtomicBoolean(false)
+    @Volatile
+    internal var lastInboundOutputElapsedMs: Long = 0L
 
     var isRecording by mutableStateOf(false)
     var recorder: AsciinemaRecorder? = null

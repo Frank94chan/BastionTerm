@@ -11,17 +11,24 @@ import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 typealias HostKeyVerificationRequest = io.github.frank94chan.bastionterm.core.model.HostKeyVerificationRequest
 typealias KnownHostEntry = io.github.frank94chan.bastionterm.core.model.KnownHostEntry
@@ -166,6 +173,35 @@ class SshSession(
                 field.setInt(channel, 0)
             }
         }
+
+        internal const val SOCKET_CONNECT_TIMEOUT_MS = 15_000
+        internal const val SOCKET_LOW_DELAY_TOS = 0x10
+        internal const val SOCKET_RECEIVE_BUFFER_BYTES = 65_536
+        internal const val MAX_WRITE_COALESCE_BYTES = 16_384
+
+        /**
+         * 配置低延迟交互 Socket：关闭 Nagle 算法 (TCP_NODELAY) 并标记低延迟 TOS，
+         * 消除网络设备分页/逐字交互时的 Nagle + Delayed ACK 停顿。
+         */
+        internal fun configureLowLatencySocket(socket: Socket) {
+            runCatching { socket.tcpNoDelay = true }
+            runCatching { socket.trafficClass = SOCKET_LOW_DELAY_TOS }
+            runCatching { socket.receiveBufferSize = SOCKET_RECEIVE_BUFFER_BYTES }
+        }
+
+        internal fun createLowLatencySocketFactory(): SocketFactory = object : SocketFactory {
+            override fun createSocket(host: String?, port: Int): Socket {
+                val socket = Socket()
+                runCatching { socket.receiveBufferSize = SOCKET_RECEIVE_BUFFER_BYTES }
+                socket.connect(InetSocketAddress(host, port), SOCKET_CONNECT_TIMEOUT_MS)
+                configureLowLatencySocket(socket)
+                return socket
+            }
+
+            override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+
+            override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+        }
     }
 
     private data class PendingHostKeyCheck(
@@ -233,6 +269,8 @@ class SshSession(
     private val writeExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ssh-writer-${host.hostname}").apply { isDaemon = true }
     }
+    private val pendingWriteQueue = ConcurrentLinkedQueue<ByteArray>()
+    private val drainWriteScheduled = AtomicBoolean(false)
 
     // Separate executor so slow/unresponsive PTY window-change requests never block stdin or logon script writes.
     private val ptyResizeExecutor = Executors.newSingleThreadExecutor { r ->
@@ -374,6 +412,7 @@ class SshSession(
 
             onProgress?.invoke("[2/4] 正在发起 TCP 握手并协商密钥算法...")
             sess = jsch.getSession(identity.username, targetHost, targetPort)
+            sess.setSocketFactory(createLowLatencySocketFactory())
             if (jumpHostSession != null) {
                 val realAlias = if (host.port == 22) host.hostname else "[${host.hostname}]:${host.port}"
                 sess.setHostKeyAlias(realAlias)
@@ -532,25 +571,60 @@ class SshSession(
     }
 
     fun write(data: ByteArray) {
-        if (writeExecutor.isShutdown) return
-        val queuedNs = System.nanoTime()
-        writeExecutor.execute {
-            val startNs = System.nanoTime()
+        if (data.isEmpty() || writeExecutor.isShutdown) return
+        pendingWriteQueue.add(data)
+        if (drainWriteScheduled.compareAndSet(false, true)) {
+            val queuedNs = System.nanoTime()
             try {
+                writeExecutor.execute {
+                    drainPendingWrites(queuedNs)
+                }
+            } catch (_: RejectedExecutionException) {
+                drainWriteScheduled.set(false)
+            }
+        }
+    }
+
+    private fun drainPendingWrites(initialQueuedNs: Long) {
+        var queuedNs = initialQueuedNs
+        try {
+            while (true) {
+                drainWriteScheduled.set(false)
+                val first = pendingWriteQueue.poll() ?: break
+                val startNs = System.nanoTime()
+                val second = pendingWriteQueue.poll()
+                val payload = if (second == null) {
+                    first
+                } else {
+                    val merged = ByteArrayOutputStream(first.size + second.size + 64)
+                    merged.write(first)
+                    merged.write(second)
+                    while (merged.size() < MAX_WRITE_COALESCE_BYTES) {
+                        val next = pendingWriteQueue.poll() ?: break
+                        merged.write(next)
+                    }
+                    merged.toByteArray()
+                }
                 val os = outputStream
                 if (os == null) {
-                    writeTraceLogger?.invoke("write(${data.size}B) skipped: outputStream=null")
-                    return@execute
+                    pendingWriteQueue.clear()
+                    writeTraceLogger?.invoke("write(${payload.size}B) skipped: outputStream=null")
+                    break
                 }
-                os.write(data)
+                os.write(payload)
                 os.flush()
                 lastOutboundActivityMs.set(monotonicClockMs())
                 val queueMs = (startNs - queuedNs) / 1_000_000L
                 val ioMs = (System.nanoTime() - startNs) / 1_000_000L
-                writeTraceLogger?.invoke("write(${data.size}B) queue=${queueMs}ms flush=${ioMs}ms")
-            } catch (e: Exception) {
-                writeTraceLogger?.invoke("write(${data.size}B) error: ${e.message}")
+                if (queueMs > 10L || ioMs > 10L) {
+                    writeTraceLogger?.invoke("write(${payload.size}B) queue=${queueMs}ms flush=${ioMs}ms")
+                }
+                if (pendingWriteQueue.isEmpty()) break
+                if (!drainWriteScheduled.compareAndSet(false, true)) break
+                queuedNs = System.nanoTime()
             }
+        } catch (e: Exception) {
+            writeTraceLogger?.invoke("write error: ${e.message}")
         }
     }
 
@@ -626,6 +700,8 @@ class SshSession(
             channelShell = null
             session = null
             localForwardPort = 0
+            pendingWriteQueue.clear()
+            drainWriteScheduled.set(false)
             shutdownExecutor(writeExecutor)
             shutdownExecutor(ptyResizeExecutor)
         }

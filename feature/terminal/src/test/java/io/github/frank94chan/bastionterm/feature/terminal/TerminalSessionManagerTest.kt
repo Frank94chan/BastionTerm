@@ -455,4 +455,36 @@ class TerminalSessionManagerTest {
         assertEquals(20000, session.buffer.maxScrollback)
         session.readJob?.cancel()
     }
+
+    @Test
+    fun `shouldSkipActiveTrafficProbe suppresses RTT probe only within active window`() {
+        assertFalse(
+            TerminalSessionManager.shouldSkipActiveTrafficProbe(
+                nowMs = 10_000L,
+                lastInboundMs = 0L,
+                lastOutboundMs = 0L
+            )
+        )
+        assertTrue(
+            TerminalSessionManager.shouldSkipActiveTrafficProbe(
+                nowMs = 10_000L,
+                lastInboundMs = 5_000L,
+                lastOutboundMs = 1_000L
+            )
+        )
+        assertTrue(
+            TerminalSessionManager.shouldSkipActiveTrafficProbe(
+                nowMs = 10_000L,
+                lastInboundMs = 1_000L,
+                lastOutboundMs = 2_001L
+            )
+        )
+        assertFalse(
+            TerminalSessionManager.shouldSkipActiveTrafficProbe(
+                nowMs = 10_000L,
+                lastInboundMs = 2_000L,
+                lastOutboundMs = 1_000L
+            )
+        )
+    }
 }

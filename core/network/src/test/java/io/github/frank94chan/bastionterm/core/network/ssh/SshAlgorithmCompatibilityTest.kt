@@ -12,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.ServerSocket
+import java.net.Socket
 
 class SshAlgorithmCompatibilityTest {
 
@@ -83,5 +85,24 @@ class SshAlgorithmCompatibilityTest {
 
         SshSession.clearChannelConnectTimeout(channel)
         assertEquals(0, timeoutField.getInt(channel))
+    }
+
+    @Test
+    fun testConfigureLowLatencySocketEnablesTcpNoDelayAndBuffers() {
+        Socket().use { socket ->
+            SshSession.configureLowLatencySocket(socket)
+            assertTrue(socket.tcpNoDelay)
+            assertTrue(socket.receiveBufferSize >= SshSession.SOCKET_RECEIVE_BUFFER_BYTES)
+        }
+
+        ServerSocket(0).use { server ->
+            val factory = SshSession.createLowLatencySocketFactory()
+            factory.createSocket("127.0.0.1", server.localPort).use { client ->
+                server.accept().use {
+                    assertTrue(client.tcpNoDelay)
+                    assertTrue(client.receiveBufferSize >= SshSession.SOCKET_RECEIVE_BUFFER_BYTES)
+                }
+            }
+        }
     }
 }

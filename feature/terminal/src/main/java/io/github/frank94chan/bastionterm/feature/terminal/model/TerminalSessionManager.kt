@@ -63,9 +63,20 @@ class TerminalSessionManager(
 ) {
     companion object {
         private const val RTT_PROBE_INTERVAL_MS = 5000L
+        internal const val ACTIVE_TRAFFIC_PROBE_SKIP_MS = 8_000L
         private const val KEEPALIVE_TIMEOUT_GRACE_MS = 5_000L
         private const val MIN_SERVICE_PULSE_SECONDS = 5L
         private const val MAX_SERVICE_PULSE_SECONDS = 25L
+
+        internal fun shouldSkipActiveTrafficProbe(
+            nowMs: Long,
+            lastInboundMs: Long,
+            lastOutboundMs: Long,
+            skipWindowMs: Long = ACTIVE_TRAFFIC_PROBE_SKIP_MS
+        ): Boolean {
+            val latestTrafficMs = maxOf(lastInboundMs, lastOutboundMs)
+            return latestTrafficMs > 0L && (nowMs - latestTrafficMs) in 0L until skipWindowMs
+        }
 
         internal fun monotonicNowMs(): Long = try {
             android.os.SystemClock.elapsedRealtime()
@@ -560,6 +571,9 @@ class TerminalSessionManager(
                     firstRemoteOutputLogged = true
                     traceLogon("first_remote_output bytes=$len")
                 }
+                if (len > 0) {
+                    session.lastInboundOutputElapsedMs = monotonicNowMs()
+                }
                 session.parser.feed(bytes, len)
                 if (len > 0 && session.id != activeSessionId && !session.hasUnreadOutput) {
                     session.hasUnreadOutput = true
@@ -794,8 +808,13 @@ class TerminalSessionManager(
                 if (!transport.isConnected) break
                 val nowMs = monotonicNowMs()
                 maybeDispatchAntiIdle(session, transport, nowMs)
+                val hasRecentTraffic = shouldSkipActiveTrafficProbe(
+                    nowMs = nowMs,
+                    lastInboundMs = session.lastInboundOutputElapsedMs,
+                    lastOutboundMs = transport.lastOutboundActivityElapsedMs()
+                )
                 val hudEnabled = rttHudEnabledProvider?.invoke() ?: true
-                if (hudEnabled) {
+                if (hudEnabled && !hasRecentTraffic) {
                     if (session.keepAliveProbeInFlight.compareAndSet(false, true)) {
                         val probeResult = try {
                             runCatching { transport.probeRttMs() }.getOrNull()
@@ -808,6 +827,8 @@ class TerminalSessionManager(
                             break
                         }
                     }
+                } else if (hasRecentTraffic) {
+                    lastProtocolProbeMs = nowMs
                 } else if (nowMs - lastProtocolProbeMs >= keepAlivePeriodMs) {
                     if (session.keepAliveProbeInFlight.compareAndSet(false, true)) {
                         val alive = try {

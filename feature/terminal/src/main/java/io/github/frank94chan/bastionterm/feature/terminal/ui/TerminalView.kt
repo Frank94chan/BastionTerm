@@ -45,6 +45,10 @@ import io.github.frank94chan.bastionterm.core.terminal.TerminalColorEncoding
 import io.github.frank94chan.bastionterm.core.terminal.TerminalLine
 import io.github.frank94chan.bastionterm.core.terminal.UnicodeWidth
 import io.github.frank94chan.bastionterm.feature.terminal.font.FontManager
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 import kotlin.math.abs
@@ -809,6 +813,7 @@ class TerminalView @JvmOverloads constructor(
         super.onDetachedFromWindow()
         redrawPending.set(false)
         pendingOutputFrameBoost = false
+        clearPendingHighlightWork(shutdownExecutor = true)
         mainHandler.removeCallbacks(cursorBlinkRunnable)
         mainHandler.removeCallbacks(scrollbarFadeRunnable)
         mainHandler.removeCallbacks(idleFrameRateCooldownRunnable)
@@ -825,6 +830,13 @@ class TerminalView @JvmOverloads constructor(
     fun requestTerminalRedraw() {
         if (!isAttachedToWindow) return
         pendingOutputFrameBoost = true
+        if (redrawPending.compareAndSet(false, true)) {
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun requestHighlightRefreshRedraw() {
+        if (!isAttachedToWindow) return
         if (redrawPending.compareAndSet(false, true)) {
             postInvalidateOnAnimation()
         }
@@ -963,21 +975,35 @@ class TerminalView @JvmOverloads constructor(
     )
 
     private class CachedLineHighlight(
-        var lineVersion: Long,
-        var rulesVersion: Int,
-        var colCount: Int,
-        var fgOverride: IntArray,
-        var bgOverride: IntArray,
-        var boldOverride: BooleanArray,
-        var underlineOverride: BooleanArray
+        val lineVersion: Long,
+        val rulesVersion: Int,
+        val colCount: Int,
+        val hasMatches: Boolean,
+        val fgOverride: IntArray,
+        val bgOverride: IntArray,
+        val boldOverride: BooleanArray,
+        val underlineOverride: BooleanArray
     )
 
+    private class HighlightTask(
+        val lineId: Long,
+        val lineVersion: Long,
+        val rulesVersion: Int,
+        val colCount: Int,
+        val lineText: String,
+        val colMapping: IntArray,
+        val charCount: Int,
+        val rules: List<CachedHighlightRule>
+    )
+
+    @Volatile
     private var highlightRulesVersion = 0
     var highlightRules: List<HighlightRule> = emptyList()
         set(value) {
             if (field == value) return
             field = value
             highlightRulesVersion++
+            clearPendingHighlightWork(shutdownExecutor = false)
             lineHighlightCache.evictAll()
             cachedHighlights = value.filter { it.isEnabled }.mapNotNull { rule ->
                 try {
@@ -1000,14 +1026,20 @@ class TerminalView @JvmOverloads constructor(
             postInvalidateOnAnimation()
         }
 
+    @Volatile
     private var cachedHighlights: List<CachedHighlightRule> = emptyList()
     private val lineHighlightCache = LruCache<Long, CachedLineHighlight>(512)
+    private val pendingHighlightQueue = LinkedBlockingDeque<HighlightTask>(MAX_PENDING_HIGHLIGHT_TASKS)
+    private val queuedHighlightVersions = ConcurrentHashMap<Long, Long>()
+    private val highlightWorkerScheduled = AtomicBoolean(false)
+    private val highlightExecutorLock = Any()
+    @Volatile
+    private var highlightExecutor: ExecutorService? = null
 
     // 预分配复用容器（零 DrawAllocation）
     private val snapshotState = TerminalBuffer.ViewportSnapshotState()
     private var runCharBuffer = CharArray(512)
     private val reusableLineSb = StringBuilder(256)
-    private var reusableColMapping = IntArray(256)
 
     private fun ensureRunCharCapacity(cols: Int) {
         if (runCharBuffer.size < cols) {
@@ -1015,94 +1047,218 @@ class TerminalView @JvmOverloads constructor(
         }
     }
 
-    private fun getOrComputeLineHighlight(lineId: Long, line: TerminalLine): CachedLineHighlight? {
-        if (cachedHighlights.isEmpty()) return null
+    private fun clearPendingHighlightWork(shutdownExecutor: Boolean) {
+        pendingHighlightQueue.clear()
+        queuedHighlightVersions.clear()
+        highlightWorkerScheduled.set(false)
+        if (shutdownExecutor) {
+            synchronized(highlightExecutorLock) {
+                highlightExecutor?.shutdownNow()
+                highlightExecutor = null
+            }
+        }
+    }
 
-        val cached = lineHighlightCache.get(lineId)
+    private fun ensureHighlightExecutor(): ExecutorService {
+        highlightExecutor?.takeIf { !it.isShutdown }?.let { return it }
+        return synchronized(highlightExecutorLock) {
+            highlightExecutor?.takeIf { !it.isShutdown } ?: Executors.newSingleThreadExecutor { r ->
+                Thread(r, "terminal-highlight").apply { isDaemon = true }
+            }.also { highlightExecutor = it }
+        }
+    }
+
+    /**
+     * 主线程零正则快速查表：
+     * - 命中缓存直接返回高亮样式；
+     * - 空行当场写入 no-match 哨兵缓存（0 后台任务）；
+     * - 非空未命中行压入后台有界队列异步匹配并在命中时合并刷新视图，确保 120Hz 首帧不被正则阻塞。
+     */
+    private fun getOrComputeLineHighlight(lineId: Long, line: TerminalLine): CachedLineHighlight? {
+        val rules = cachedHighlights
+        if (rules.isEmpty()) return null
+
+        val rulesVer = highlightRulesVersion
         val colCount = line.columnCount
+        val lineVer = line.version
+        val cached = lineHighlightCache.get(lineId)
         if (cached != null &&
-            cached.lineVersion == line.version &&
-            cached.rulesVersion == highlightRulesVersion &&
+            cached.lineVersion == lineVer &&
+            cached.rulesVersion == rulesVer &&
             cached.colCount == colCount
         ) {
-            return cached
+            return if (cached.hasMatches) cached else null
         }
 
-        if (reusableColMapping.size < colCount) {
-            reusableColMapping = IntArray(colCount)
+        if (line.getTrimmedLength() <= 0) {
+            lineHighlightCache.put(
+                lineId,
+                CachedLineHighlight(
+                    lineVersion = lineVer,
+                    rulesVersion = rulesVer,
+                    colCount = colCount,
+                    hasMatches = false,
+                    fgOverride = EMPTY_INT_ARRAY,
+                    bgOverride = EMPTY_INT_ARRAY,
+                    boldOverride = EMPTY_BOOL_ARRAY,
+                    underlineOverride = EMPTY_BOOL_ARRAY
+                )
+            )
+            return null
         }
+
+        if (queuedHighlightVersions[lineId] == lineVer) {
+            return null
+        }
+
         reusableLineSb.setLength(0)
+        val trimmedLen = line.getTrimmedLength().coerceAtMost(colCount)
+        val colMapping = IntArray(trimmedLen)
         var charCount = 0
-        for (col in 0 until colCount) {
+        for (col in 0 until trimmedLen) {
             if (line.getWidth(col) != 0) {
-                reusableColMapping[charCount++] = col
+                colMapping[charCount++] = col
                 val ch = line.getChar(col)
                 reusableLineSb.append(if (ch == '\u0000') ' ' else ch)
+                if (reusableLineSb.length >= MAX_HIGHLIGHT_LINE_CHARS) break
             }
         }
-        if (reusableLineSb.isBlank()) return null
-
-        val entry = if (cached != null && cached.fgOverride.size >= colCount) {
-            cached.apply {
-                lineVersion = line.version
-                rulesVersion = highlightRulesVersion
-                this.colCount = colCount
-                fgOverride.fill(0, 0, colCount)
-                bgOverride.fill(0, 0, colCount)
-                boldOverride.fill(false, 0, colCount)
-                underlineOverride.fill(false, 0, colCount)
-            }
-        } else {
-            CachedLineHighlight(
-                lineVersion = line.version,
-                rulesVersion = highlightRulesVersion,
-                colCount = colCount,
-                fgOverride = IntArray(colCount),
-                bgOverride = IntArray(colCount),
-                boldOverride = BooleanArray(colCount),
-                underlineOverride = BooleanArray(colCount)
+        if (reusableLineSb.isBlank()) {
+            lineHighlightCache.put(
+                lineId,
+                CachedLineHighlight(
+                    lineVersion = lineVer,
+                    rulesVersion = rulesVer,
+                    colCount = colCount,
+                    hasMatches = false,
+                    fgOverride = EMPTY_INT_ARRAY,
+                    bgOverride = EMPTY_INT_ARRAY,
+                    boldOverride = EMPTY_BOOL_ARRAY,
+                    underlineOverride = EMPTY_BOOL_ARRAY
+                )
             )
+            return null
         }
 
-        val lineText = reusableLineSb.toString()
-        val scanText: CharSequence = if (lineText.length > MAX_HIGHLIGHT_LINE_CHARS) {
-            lineText.substring(0, MAX_HIGHLIGHT_LINE_CHARS)
-        } else {
-            lineText
+        val task = HighlightTask(
+            lineId = lineId,
+            lineVersion = lineVer,
+            rulesVersion = rulesVer,
+            colCount = colCount,
+            lineText = reusableLineSb.toString(),
+            colMapping = colMapping,
+            charCount = charCount,
+            rules = rules
+        )
+        queuedHighlightVersions[lineId] = lineVer
+        while (!pendingHighlightQueue.offerLast(task)) {
+            val dropped = pendingHighlightQueue.pollFirst() ?: break
+            queuedHighlightVersions.remove(dropped.lineId, dropped.lineVersion)
         }
+        scheduleHighlightWorker()
+        return null
+    }
+
+    private fun scheduleHighlightWorker() {
+        if (!isAttachedToWindow) return
+        if (highlightWorkerScheduled.compareAndSet(false, true)) {
+            try {
+                ensureHighlightExecutor().execute { drainHighlightQueue() }
+            } catch (_: Throwable) {
+                highlightWorkerScheduled.set(false)
+            }
+        }
+    }
+
+    private fun drainHighlightQueue() {
+        try {
+            while (true) {
+                highlightWorkerScheduled.set(false)
+                var anyMatched = false
+                while (isAttachedToWindow) {
+                    val task = pendingHighlightQueue.pollFirst() ?: break
+                    queuedHighlightVersions.remove(task.lineId, task.lineVersion)
+                    if (task.rulesVersion != highlightRulesVersion) continue
+
+                    val entry = computeHighlightEntryOffUiThread(task)
+                    if (task.rulesVersion == highlightRulesVersion) {
+                        lineHighlightCache.put(task.lineId, entry)
+                        if (entry.hasMatches) {
+                            anyMatched = true
+                        }
+                    }
+                }
+                if (anyMatched) {
+                    requestHighlightRefreshRedraw()
+                }
+                if (pendingHighlightQueue.isEmpty() || !isAttachedToWindow) break
+                if (!highlightWorkerScheduled.compareAndSet(false, true)) break
+            }
+        } catch (_: InterruptedException) {
+            highlightWorkerScheduled.set(false)
+        }
+    }
+
+    private fun computeHighlightEntryOffUiThread(task: HighlightTask): CachedLineHighlight {
+        val colCount = task.colCount
+        var fgOverride: IntArray? = null
+        var bgOverride: IntArray? = null
+        var boldOverride: BooleanArray? = null
+        var underlineOverride: BooleanArray? = null
+        val scanText = task.lineText
         val scannedLimit = scanText.length
-        for (rule in cachedHighlights) {
+        var matchedAny = false
+
+        for (rule in task.rules) {
             runCatching {
                 val guardedInput = BoundedCharSequence(scanText, MAX_REGEX_CHAR_READS_PER_LINE)
                 val matcher = rule.pattern.matcher(guardedInput)
                 while (matcher.find()) {
                     val startCharIdx = matcher.start().coerceIn(0, scannedLimit)
                     val endCharIdx = matcher.end().coerceIn(startCharIdx, scannedLimit)
-                    if (endCharIdx == startCharIdx) {
-                        // 防止零宽正则死循环
-                        break
-                    }
+                    if (endCharIdx == startCharIdx) break
+                    matchedAny = true
                     for (ci in startCharIdx until endCharIdx) {
-                        if (ci < charCount) {
-                            val col = reusableColMapping[ci]
-                            if (rule.fgColor != 0) entry.fgOverride[col] = rule.fgColor
-                            if (rule.bgColor != 0) entry.bgOverride[col] = rule.bgColor
-                            if (rule.isBold) entry.boldOverride[col] = true
-                            if (rule.isUnderline) entry.underlineOverride[col] = true
+                        if (ci < task.charCount) {
+                            val col = task.colMapping[ci]
+                            if (rule.fgColor != 0) {
+                                val arr = fgOverride ?: IntArray(colCount).also { fgOverride = it }
+                                arr[col] = rule.fgColor
+                            }
+                            if (rule.bgColor != 0) {
+                                val arr = bgOverride ?: IntArray(colCount).also { bgOverride = it }
+                                arr[col] = rule.bgColor
+                            }
+                            if (rule.isBold) {
+                                val arr = boldOverride ?: BooleanArray(colCount).also { boldOverride = it }
+                                arr[col] = true
+                            }
+                            if (rule.isUnderline) {
+                                val arr = underlineOverride ?: BooleanArray(colCount).also { underlineOverride = it }
+                                arr[col] = true
+                            }
                         }
                     }
                 }
             }
         }
 
-        lineHighlightCache.put(lineId, entry)
-        return entry
+        return CachedLineHighlight(
+            lineVersion = task.lineVersion,
+            rulesVersion = task.rulesVersion,
+            colCount = colCount,
+            hasMatches = matchedAny,
+            fgOverride = fgOverride ?: EMPTY_INT_ARRAY,
+            bgOverride = bgOverride ?: EMPTY_INT_ARRAY,
+            boldOverride = boldOverride ?: EMPTY_BOOL_ARRAY,
+            underlineOverride = underlineOverride ?: EMPTY_BOOL_ARRAY
+        )
     }
 
     private class RegexWorkLimitExceededException : RuntimeException()
 
     /**
-     * 通过限制正则引擎在单行上读取字符的步数上限，防止恶意灾难性回溯正则 (ReDoS) 阻塞 UI 主线程绘制导致 ANR。
+     * 通过限制正则引擎在单行上读取字符的步数上限，防止恶意灾难性回溯正则 (ReDoS) 阻塞高亮后台线程。
      */
     private class BoundedCharSequence(
         private val delegate: CharSequence,
@@ -1131,6 +1287,9 @@ class TerminalView @JvmOverloads constructor(
         private const val MAX_HIGHLIGHT_REGEX_LENGTH = 512
         private const val MAX_HIGHLIGHT_LINE_CHARS = 512
         private const val MAX_REGEX_CHAR_READS_PER_LINE = 25_000
+        private const val MAX_PENDING_HIGHLIGHT_TASKS = 128
+        private val EMPTY_INT_ARRAY = IntArray(0)
+        private val EMPTY_BOOL_ARRAY = BooleanArray(0)
     }
 
     private fun resolveCellColor(encoded: Int, isForeground: Boolean): Int {

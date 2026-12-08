@@ -151,7 +151,7 @@ class TelnetTerminalTransport(
             },
             terminalTypeProvider = { currentTermType }
         )
-        val buffer = ByteArray(4096)
+        val buffer = ByteArray(16384)
         var errored = false
         try {
             while (kotlin.coroutines.coroutineContext.isActive && connectedFlag.get()) {
