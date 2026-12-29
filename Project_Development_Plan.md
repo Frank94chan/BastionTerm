@@ -1,7 +1,7 @@
 # BastionTerm（全功能多协议终端与运维工作站）架构设计与演进指导书
 
 > **项目名称**：BastionTerm (`io.github.frank94chan.bastionterm`)  
-> **核心规范**：Java 25 | Gradle 9.9.2 | Android 16+ (API Level 36+) | Material 3 (Compose) | Clean Architecture + Hilt 2.60.1 UDF  
+> **核心规范**：Java 25 | Gradle 9.9.4 | Android 16+ (API Level 36+) | Material 3 (Compose) | Clean Architecture + Hilt 2.61 UDF  
 > **版本准则**：“提交即定型，构建即印鉴” (Commit Before Build)  
 > **开源协议**：GNU GPL v3.0  
 > **最后修订**：2026 年 12 月
@@ -19,13 +19,13 @@
 
 | 参数项 | 目标版本 / 规范 | 详细说明 |
 | :--- | :--- | :--- |
-| **JDK 版本** | **Java 25** | AGP 9.5.2 + Kotlin 2.4.21 + KSP 2.3.12 + Gradle 9.9.2，全模块统一 `jvmTarget = "25"` |
-| **构建工具** | **Gradle 9.9.2 + Hilt 2.60.1** | 启用 Configuration Cache、Hilt `@HiltAndroidApp` 注入、`-PsplitAbi=true` ABI 拆分与 Release 签名校验门禁 |
+| **JDK 版本** | **Java 25** | AGP 9.5.3 + Kotlin 2.4.21 + KSP 2.3.16 + Gradle 9.9.4，全模块统一 `jvmTarget = "25"` |
+| **构建工具** | **Gradle 9.9.4 + Hilt 2.61** | 启用 Configuration Cache、Hilt `@HiltAndroidApp` 注入、`-PsplitAbi=true` ABI 拆分与 Release 签名校验门禁 |
 | **最低系统要求** | **Android 16+ (API Level 36+)** | 独占适配 Android 16+ 平台基准能力 |
 | **目标/编译版本** | **TargetSdk 36 / CompileSdk 37 (`minor = 1`)** | 运行时对齐 Android 16，编译平台基于 `android-37.1` 适配 Compose UI 1.13 |
 | **UI 开发框架** | **Jetpack Compose (Material 3)** | Material 3 规范与 `:core:designsystem` (三态主题 / 动态壁纸取色 / AMOLED 纯黑 / 对比度护栏) |
 | **架构模式** | **Clean Architecture + Hilt @HiltViewModel + UDF** | `:core:domain` 纯 JVM 接口/UseCase 与 `:core:data` 实现解耦、单向数据流（UDF）、Coroutines + Flow |
-| **密码学底座** | **SQLCipher 4.20.0 + BouncyCastle 1.87 + mwiede JSch 2.28.8** | AES-256 全库加密、TOFU HostKey 校验与硬件 Keystore 隔离 |
+| **密码学底座** | **SQLCipher 4.22.0 + BouncyCastle 1.87 + mwiede JSch 2.28.10** | AES-256 全库加密、TOFU HostKey 校验与硬件 Keystore 隔离 |
 
 ---
 
@@ -33,9 +33,9 @@
 
 ```toml
 [versions]
-agp = "9.5.2"
+agp = "9.5.3"
 kotlin = "2.4.21"
-ksp = "2.3.12"
+ksp = "2.3.16"
 jvmTarget = "25"
 minSdk = "36"
 targetSdk = "36"
@@ -43,16 +43,16 @@ compileSdk = "37"
 compileSdkMinor = "1"
 
 # Core Architecture & UI
-composeBom = "2026.11.01"
+composeBom = "2026.12.00"
 room = "2.8.5"
-sqlcipher = "4.20.0"
+sqlcipher = "4.22.0"
 sqliteKtx = "2.7.1"
 
 # Security & Crypto
 bouncyCastle = "1.87"
 
 # Protocols & Terminal
-jsch = "2.28.8"
+jsch = "2.28.10"
 usbSerial = "3.12.0"
 ```
 
@@ -112,8 +112,8 @@ graph TD
 1. **`:core:model` (纯 Kotlin 领域层)**：定义 Host、Group、Identity、KeyPair、Snippet、PortForwardRule、HighlightRule、Phase3Models、Phase4Models（`SerialConfig`、`TelnetConfig`、`MoshConfig`、`UsbSerialDeviceDescriptor`、`TerminalTransportTelemetry`）等领域实体。**铁律：禁止引入任何 Android SDK 或 DI 依赖**，确保完全解耦。
 2. **`:core:domain` (纯 JVM 业务逻辑层)**：定义 Repository / `SerialPortGateway` 抽象契约、`DomainStates` 与核心业务 UseCase（仅依赖 `:core:model`、`javax.inject` 与协程）。
 3. **`:core:data` (Android Hilt 数据仓储层)**：实现 `:core:domain` 契约，提供 `EncryptedDatabaseCoordinator`（异步 `StateFlow<DatabaseSessionState>`）、`AndroidUsbSerialGateway`（基于 `UsbManager` + `usb-serial-for-android` 与 Android 16 显式 `setPackage` 权限申请/抑锁配对）及 `Settings`、`AppLock`、`VaultSync`、`Font`、`Crypto` 网关。
-4. **`:core:designsystem` (设计系统、字体仓库、大屏断点与 HUD 组件)**：提供 Material 3 基础色盘与扩展语义色、`TerminalColorSchemes`、SAF 共享字体引擎、`BiometricPromptGateway` 契约、三态主题/Material You/AMOLED、WCAG 2.1 AA 对比度护栏、`WindowLayoutMetrics` (`>= 840.dp` 断点) 与单行 `TerminalRttHudPill` / `TerminalTelemetryDetailDialog`。
-5. **`:core:database` (持久化层)**：Room 2.8.5 (Schema v1) 与 SQLCipher 4.20.0 Raw Key。内置 PBKDF2 在线 `PRAGMA rekey` 兼容迁移、Android Keystore 硬件主密钥保护与 `DatabaseRecoveryScreen` 交互式容灾恢复。
+4. **`:core:designsystem` (设计系统、字体仓库、大屏断点与 HUD 组件)**：提供 Material 3 基础色盘与扩展语义色、`TerminalColorSchemes`、SAF 共享字体引擎、`rememberBiometricAuthenticator`（`biometric-compose:1.4.0`）封装、三态主题/Material You/AMOLED、WCAG 2.1 AA 对比度护栏、`WindowLayoutMetrics` (`>= 840.dp` 断点) 与单行 `TerminalRttHudPill` / `TerminalTelemetryDetailDialog`。
+5. **`:core:database` (持久化层)**：Room 2.8.5 (Schema v1) 与 SQLCipher 4.22.0 Raw Key。内置 PBKDF2 在线 `PRAGMA rekey` 兼容迁移、Android Keystore 硬件主密钥保护与 `DatabaseRecoveryScreen` 交互式容灾恢复。
 6. **`:core:network` (全协议传输层)**：定义统一 `TerminalTransport` 抽象，集成基于 `mwiede/jsch` 的 SSH2 / SFTP / ProxyJump / PortForward 协议栈、纯 Kotlin Mosh SSP 引擎（`MoshOcbCipher` + `MoshProtoCodec` + UDP 漫游 + `MoshPredictionEngine`）、RFC Telnet/TLS、串口抽象适配器与沙盒 Local Shell。
 7. **`:core:terminal-emulator` (终端仿真引擎)**：有状态 UTF-8 复用解码与 `onDecodedText` 录像透传、紧凑原始数组 `TerminalLine` 行池、`ViewportSnapshotState` 无堆分配视口镜像、`ReentrantLock` 分片协作让锁、`writeAsciiSpanLocked` 与 `UnicodeWidth` ASCII 快路径、CSI/OSC 内存与控制字符上限防护（含 `38:2::R:G:B` 与完整 VT100 DECCKM/DECTCEM/Bracketed Paste/DSR/RI）。
 8. **`:core:security` (安全与密码学)**：Android Keystore 硬件隔离主密钥、Ed25519/ECDSA/RSA 真实 PBES2 (AES-256-CBC) 口令加密与全格式私钥解码 (`KeyGeneratorHelper`)、Argon2id 密钥派生、内存敏感凭据物理擦除及消费端 R8 规则。
@@ -121,7 +121,7 @@ graph TD
 10. **`:feature:terminal` (终端交互业务 `@HiltViewModel`)**：顶栏多会话标签页、防误触二次确认拦截、ExtraKeys 黄金按键、长按划词拖拽手柄、全量富文本编辑器、`SftpFileManagerDialog` 与 `TerminalPortForwardSheet`。
 11. **`:feature:sync-share` (导入与同步业务)**：兼容 XML 会话批量导入（XXE 防御与防碰撞）、`.btvault` 工业级端到端加密保险箱（Header AAD 绑定）。
 12. **`:core:common` (基础设施层)**：底层协程调度器限定符、单调时钟 `MonotonicClock`、通用扩展函数与工具类。
-13. **`:app` (装配、隐私锁与保活层)**：`@HiltAndroidApp` 入口、`FragmentActivity` 生物识别锁与 `AppLockOverlay` (`FLAG_SECURE`)、`specialUse` 前台服务双锁保活、系统低内存杀死 START_STICKY 恢复容灾。
+13. **`:app` (装配、隐私锁与保活层)**：`@HiltAndroidApp` 入口、`ComponentActivity` 宿主与 `AppLockOverlay` (`FLAG_SECURE`)、`specialUse` 前台服务双锁保活、系统低内存杀死 START_STICKY 恢复容灾。
 
 ---
 
@@ -130,7 +130,7 @@ graph TD
 经过专项深度审查与系统重构，工程已攻克 30 余项高危及中危系统缺陷，建立了高可靠的技术标准：
 
 ### 3.1 维度一：SSH 协议栈与底层安全
-- **mwiede JSch 2.28.8 与 CVE-2026-86231 修补**：引入官方已修补证书吊销 RCE 漏洞的 JSch 2.28.8 版本，强化底层协议栈安全性。
+- **mwiede JSch 2.28.10 与安全加固**：基于已修补 CVE-2026-86231 及 `2.28.9/2.28.10` 安全补丁（远端包长限制、私钥 `0600`、host key 算法强校验、`known_hosts` 通配符修复）的 JSch 2.28.10 版本，强化底层协议栈安全性。
 - **KnownHosts 交互式 SHA-256 核验与严格防 MITM 阻断**：基于 `HostKeyRepository.check()` 状态码捕获与挂起式 `HostKeyVerificationDialog`，首次连接清晰核对 SHA-256/MD5 指纹再由用户显式信任写入 `known_hosts`（TOFU）；一旦检测到公钥变更（`CHANGED`）直接强阻断直连并在对比窗展示旧/新指纹告警，彻底防御中间人攻击；多跳 `JumpHost` 链自动传参并绑定目标 `HostKeyAlias`。
 - **实例级算法白名单隔离**：废弃 `JSch.setConfig` 全局静态修改，在每个 `Session` 独立注入加密算法白名单；默认仅启用现代 Curve25519/AEAD/SHA-2，按需在主机级别配置 `legacyAlgorithmsEnabled` 向下兼容老旧 SHA-1/CBC 设备。
 - **全内存私钥编解码与口令保护**：支持 PKCS#1、PKCS#8（含 AES-256-CBC 加密）与 OpenSSH（含/不含 Passphrase）真实推导公钥与指纹；敏感口令使用后物理清零。
@@ -210,10 +210,16 @@ graph TD
 > - **P0–P3 全链路安全审计整改**：锁屏提升为不可取消独立全屏 `Dialog` 并借助 `WindowInspector` 全应用窗口强制同步 `FLAG_SECURE`；SAF 抑锁窗口改用 `MonotonicClock` 30s 有界计时；主机编辑/全局设置生物识别开关强制鉴权；SFTP 路径遍历校验拦截 `..` 与控制字符；SOCKS5 阻断 IPv4/IPv6 通配符绑定并限流并发数；SQLCipher 原始密钥与 SSH 私钥口令消除多余中间 `String` 分配并即时物理擦除；Mosh 实装 64 位抗重放滑窗；高亮正则加装步数熔断防 ReDoS；修复 Bracketed Paste / OSC 0/2 控制序列与 Bidi 字符注入，后台协程定时清理 24h 过期临时导出缓存，仅保留私钥复制 `EXTRA_IS_SENSITIVE`。
 > - **终端输入体验、网络交互延迟与全链路性能优化**：分离搜索主动跳转与后台输出重算并锚定匹配索引、打通搜索栏与终端双向 IME 焦点切换；默认 `EN` 模式切换为 Termux 同款 `TYPE_NULL` 并补全 Gboard 剪贴板粘贴分发；`ExtraKeysBar` 左侧键盘键合并 `EN / 中/EN` 长按切换；重构 `TerminalLine` 扁平原始数组存储、非阻塞 `tryLock` 视口采样、`getTailText(80)` 容灾精准截尾、256 色静态 LUT、`onDraw` 尾部空白裁剪、后台单线程异步正则高亮与双指捏合缩放延后重排，并将 `WindowInsets.ime` 与 `AndroidView` 回调隔离开来消除动画期整页重组；新增全局可配 `terminalMaxScrollbackLines`（2K/5K/10K/20K）与 `LazyColumn` 虚拟化全量编辑器；网络层启用 SSH 低延迟 Socket 工厂（`TCP_NODELAY`/`IPTOS_LOWDELAY`/64KB RCVBUF）、写操作合并队列、16KB Telnet 读缓冲，以及在前/后台保活脉冲中跳过活跃流量窗口内的同步 `sendKeepAlive` 探测；异步化 `AsciinemaRecorder` 写入与冷启动/列表页后台 IO 检查。
 
+> **v0.1.4 全量依赖安全升级与 biometric-compose 1.4.0 迁移**：
+> - 升级 `sqlcipher-android` `4.22.0`（SQLite 3.55.0、`sqlcipher_export()` 竞态与 `rekey` 错误处理修复）、`mwiede:jsch` `2.28.10`（包长限制、私钥 `0600`、算法强校验与 `known_hosts` 通配符修复）、Gradle `9.9.4`、AGP `9.5.3`、KSP `2.3.16`、Compose BOM `2026.12.00`、Hilt `2.61`、`core-ktx` `1.20.0`、`activity-compose` `1.13.1` 与 CI `actions/checkout@v7`（Kotlin 维持 `2.4.21`，因 Hilt `2.61` 内置 `kotlin-metadata-jvm` 最高支持 Kotlin `2.4.0` metadata）。
+> - 升级 `androidx.biometric` / `biometric-compose` 至 `1.4.0`：在 `:core:designsystem` 封装轻量 `rememberBiometricAuthenticator()`（单次消费回调与防重入），全量替换 5 处业务调用点；移除 `BiometricPromptGateway` / `LocalBiometricPromptGateway` / `FragmentActivityBiometricGateway` 与 `androidx.fragment:fragment-ktx`，将 `MainActivity` 迁回 `ComponentActivity`。
+> - **Room 3.x (`androidx.room3` `3.0.3`) 评估记录**：本次维持 Room `2.8.5` 不变。`:core:database` 当前全为 Java 源码（`room.generateKotlin=false`）且依赖 `SupportOpenHelperFactory` / `getOpenHelper()` / `androidx.room.withTransaction`，Room 3 需迁离 `SupportSQLite` 改用 `SQLCipherDriver` 并整体重写为 Kotlin + 协程、回归加密老库升级迁移，已排期为独立专项任务。
+
 ### Phase 5+ 远期展望
-1. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。
-2. **硬件安全密钥 (FIDO2 / PIV / YubiKey NFC/USB) SSH 硬件签名扩展**：支持无需导出私钥的硬件安全令牌 SSH 认证与主机指纹签章。
-3. **UI 与平台 API 现代化清理（Compose BOM `2026.11.01` / Material 3 `1.5.0` / `compileSdk 37.1` 弃用迁移）**：
+1. **Room 3.x (`androidx.room3`) 架构迁移专项**：评估将 `:core:database` 从 Java + `SupportOpenHelperFactory` 迁移至 Kotlin + `SQLCipherDriver` + Room 3 事务 API，配套老版本 SQLCipher 加密库覆盖升级真机回归测试。
+2. **多终端分屏并排 (Split Panes) 与广播输入**：在折叠屏/平板右侧终端工作区内支持水平/垂直分屏，实时同屏比对多节点日志。
+3. **硬件安全密钥 (FIDO2 / PIV / YubiKey NFC/USB) SSH 硬件签名扩展**：支持无需导出私钥的硬件安全令牌 SSH 认证与主机指纹签章。
+4. **UI 与平台 API 现代化清理（Compose BOM `2026.12.00` / Material 3 `1.5.0` / `compileSdk 37.1` 弃用迁移）**：
    以下编译期软弃用告警（`w:`）在 `v0.1.0` 阶段暂保持稳定不改动，待后续版本集中迁移并完成真机交互回归测试：
    - **`TextFieldState` / `OutputTransformation` / `OutlinedSecureTextField` 迁移**（替换旧 `String`/`TextFieldValue` 重载与 `VisualTransformation`/`PasswordVisualTransformation`）：
      - `:feature:hosts`：`AddOrEditHostDialog.kt`（L807 密码框，需兼顾共享凭据只读联动）、`CredentialsManagementDialog.kt`（L1023、L1310，需兼顾 `BiometricPrompt` 解锁明文查看）、`HostMiscDialogs.kt`（L113、L135、L208、L361，主密码与确认框联动）、`HostListScreen.kt`（L131 清理未使用的 `PasswordVisualTransformation` 导入）；

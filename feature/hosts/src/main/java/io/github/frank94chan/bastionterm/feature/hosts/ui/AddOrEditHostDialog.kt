@@ -88,7 +88,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.rememberBiometricAuthenticator
 import io.github.frank94chan.bastionterm.core.designsystem.security.LocalIsAppLocked
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
@@ -178,7 +178,7 @@ fun AddOrEditHostDialog(
     var selectedKeyId by remember { mutableStateOf(initialIdentity?.keyId) }
     var showPassword by remember { mutableStateOf(false) }
     val hostEditContext = LocalContext.current
-    val hostEditBiometricGateway = LocalBiometricPromptGateway.current
+    val hostEditBiometricAuthenticator = rememberBiometricAuthenticator()
     val isAppLocked = LocalIsAppLocked.current
     LaunchedEffect(isAppLocked) {
         if (isAppLocked) {
@@ -822,9 +822,9 @@ fun AddOrEditHostDialog(
                                                     showPassword = false
                                                 } else if (defaultSettings.biometricProtectSecrets &&
                                                     password.isNotEmpty() &&
-                                                    hostEditBiometricGateway?.canAuthenticate() == true
+                                                    hostEditBiometricAuthenticator.canAuthenticate()
                                                 ) {
-                                                    hostEditBiometricGateway.authenticate(
+                                                    hostEditBiometricAuthenticator.authenticate(
                                                         title = "查看主机登录密码",
                                                         subtitle = "查看已保存的明文密码需要验证身份",
                                                         onSuccess = { showPassword = true },

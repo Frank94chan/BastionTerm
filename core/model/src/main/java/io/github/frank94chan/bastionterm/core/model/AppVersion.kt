@@ -5,12 +5,12 @@ package io.github.frank94chan.bastionterm.core.model
  */
 object AppVersion {
     const val APP_NAME = "BastionTerm"
-    var versionName: String = "0.1.3"
+    var versionName: String = "0.1.4"
     var versionCode: Int = 1
     const val RELEASE_CHANNEL = "正式首发版 (Release)"
     const val TARGET_PLATFORM = "Android 16+ Exclusive (API 36+)"
     const val RUNTIME_ENV = "JDK 25 / ART 16+ VRR"
-    const val SSH_ENGINE = "mwiede JSch 2.28.8 + BouncyCastle 1.87"
+    const val SSH_ENGINE = "mwiede JSch 2.28.10 + BouncyCastle 1.87"
     const val CRYPTO_SPECS = "AES-256-GCM / Ed25519 / RSA-4096 / Argon2id"
     const val RENDER_ENGINE = "Compose Canvas + Hardware Acceleration (60Hz-185Hz VRR/ARR)"
 

@@ -1,7 +1,7 @@
 [versions]
-agp = "9.5.2"
+agp = "9.5.3"
 kotlin = "2.4.21"
-ksp = "2.3.12"
+ksp = "2.3.16"
 jvmTarget = "25"
 minSdk = "36"
 targetSdk = "36"
@@ -10,29 +10,28 @@ compileSdkMinor = "1"
 buildTools = "36.0.0"
 
 # Core AndroidX & Architecture
-coreKtx = "1.19.1"
+coreKtx = "1.20.0"
 lifecycleRuntime = "2.11.1"
-activityCompose = "1.13.0"
-composeBom = "2026.11.01"
+activityCompose = "1.13.1"
+composeBom = "2026.12.00"
 navigationCompose = "2.10.2"
 room = "2.8.5"
-sqlcipher = "4.20.0"
+sqlcipher = "4.22.0"
 sqliteKtx = "2.7.1"
 coroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
 
 # Security & Crypto
 bouncyCastle = "1.87"
-biometric = "1.1.0"
+biometric = "1.4.0"
 
 # DI & UI Architecture
-hilt = "2.60.1"
+hilt = "2.61"
 hiltAndroidx = "1.4.0"
-fragmentKtx = "1.9.1"
 javaxInject = "1"
 
 # Network & Protocols
-jsch = "2.28.8"
+jsch = "2.28.10"
 usbSerial = "3.12.0"
 
 # Testing
@@ -45,7 +44,6 @@ turbine = "1.2.1"
 [libraries]
 # AndroidX & Kotlin Core
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
-androidx-fragment-ktx = { group = "androidx.fragment", name = "fragment-ktx", version.ref = "fragmentKtx" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntime" }
 androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "lifecycleRuntime" }
 androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycleRuntime" }
@@ -73,6 +71,7 @@ compose-material-icons-extended = { group = "androidx.compose.material", name = 
 
 # Security & Database
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+androidx-biometric-compose = { group = "androidx.biometric", name = "biometric-compose", version.ref = "biometric" }
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }

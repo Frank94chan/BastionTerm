@@ -2,10 +2,10 @@
 
 [![Android 16+ Exclusive](https://img.shields.io/badge/Android-16%2B%20(API%2036%2B)%20Exclusive-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![CI](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml/badge.svg)](https://github.com/Frank94Chan/BastionTerm/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.1.3%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
+[![Release](https://img.shields.io/badge/Release-v0.1.4%20(Release)-007ACC?style=flat-square&logo=git&logoColor=white)](https://github.com/Frank94Chan/BastionTerm/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Java](https://img.shields.io/badge/JDK-25-orange?style=flat-square&logo=openjdk&logoColor=white)](https://openjdk.org)
-[![Gradle](https://img.shields.io/badge/Gradle-9.9.2-02303A?style=flat-square&logo=gradle&logoColor=white)](https://gradle.org)
+[![Gradle](https://img.shields.io/badge/Gradle-9.9.4-02303A?style=flat-square&logo=gradle&logoColor=white)](https://gradle.org)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20(1.5.0)-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Clean Architecture](https://img.shields.io/badge/Architecture-Clean%20%2B%20Hilt%20UDF-00C853?style=flat-square)](https://github.com/Frank94Chan/BastionTerm)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
@@ -54,14 +54,14 @@
   - **运行时状态抽屉**：终端顶栏与上下文菜单内置实时隧道控制抽屉，支持随手创建临时隧道、`bindPort = 0` 随机可用端口精确回显、手动启停与活跃数微标追踪。
 
 ### 3. 军工级安全底座、生物识别锁与容灾保护 (`:core:database` & `:core:security` & `:app`)
-- **BiometricPrompt 生物识别隐私锁与全窗口防截屏门控 (`AppLockOverlay` + `SecurityUiHelpers`)**：
-  - 基于 `FragmentActivity` 与系统 `BiometricPrompt`（支持 `BIOMETRIC_STRONG` 强生物识别与 `DEVICE_CREDENTIAL` 锁屏凭据兜底），覆盖冷启动与 `ProcessLifecycleOwner` 后台超时锁屏；
+- **BiometricCompose 生物识别隐私锁与全窗口防截屏门控 (`AppLockOverlay` + `SecurityUiHelpers`)**：
+  - 基于 `ComponentActivity` 与 `androidx.biometric:biometric-compose:1.4.0` 的 `rememberAuthenticationLauncher`（支持 `BIOMETRIC_STRONG` 强生物识别与 `DEVICE_CREDENTIAL` 锁屏凭据兜底），覆盖冷启动与 `ProcessLifecycleOwner` 后台超时锁屏；
   - 锁屏界面托管于不可取消全屏 `Dialog`，并结合 `WindowInspector.getGlobalWindowViews()` 与 `ApplySecureDialogWindowPolicy` 将 `FLAG_SECURE` 同步至全部弹窗/BottomSheet 窗口；SAF 抑锁豁免采用单调时钟有界时间窗（30s 上限），杜绝无界绕过；
   - 支持开启 `biometricProtectSecrets` 选项，对查看/复制明文密码、查看明文私钥、导出 `.btvault` 加密保险箱以及关闭生物识别开关均强制执行二次验证。
 - **协议、粘贴、ReDoS 与剪贴板纵深防御**：
   - 修复 SFTP 上传文件名/`mkdir`/`rename` 路径遍历（拦截 `..`、`/`、`\` 与控制字符），收敛 SOCKS5 监听对 IPv4/IPv6 通配符的绑定限制并实施并发客户端限流；
   - 实装 Mosh 下行 64 位抗重放滑动窗口、Bracketed Paste 控制序列逃逸清洗、OSC 0/2 标题双向/控制字符清洗、高亮正则步数熔断防 ReDoS，以及仅对私钥复制附加 `ClipDescription.EXTRA_IS_SENSITIVE`（日常终端复制保持明文可用）。
-- **SQLCipher 256 位全库加密 (统一 Raw Key 规格)**：全量持久化数据采用 SQLCipher 4.20.0 Raw Key (`"x'<64hex>'"`) 进行 AES-256 全库加密存储，兼容旧版 32B PBKDF2 数据库在线 `PRAGMA rekey` 无损升级；数据库主口令由 Android Keystore 硬件级 TEE/StrongBox AES-GCM 保护，异常时严格拒绝降级明文或覆盖密钥。
+- **SQLCipher 256 位全库加密 (统一 Raw Key 规格)**：全量持久化数据采用 SQLCipher 4.22.0 Raw Key (`"x'<64hex>'"`) 进行 AES-256 全库加密存储，兼容旧版 32B PBKDF2 数据库在线 `PRAGMA rekey` 无损升级；数据库主口令由 Android Keystore 硬件级 TEE/StrongBox AES-GCM 保护，异常时严格拒绝降级明文或覆盖密钥。
 - **异步初始化与交互式容灾恢复 (`DatabaseRecoveryScreen`)**：
   - 在 `Dispatchers.IO` 异步解封加密数据库，杜绝主线程阻塞；
   - 遭遇密文损坏或硬件密钥不可用时，保留原始数据库现场并挂起专有恢复引导界面，支持重试解锁或用户显式二次确认后隔离原库（`.corrupted.<ts>`）再从 `.btvault` 加密备份重建恢复。
@@ -98,10 +98,10 @@
 ## 🏗️ 模块化工程架构
 
 ```
-BastionTerm (13 Modules, Clean Architecture + Hilt 2.60.1)
+BastionTerm (13 Modules, Clean Architecture + Hilt 2.61)
 ├── app/                         # 应用外壳与装配层 (@HiltAndroidApp / MainViewModel / AppLockViewModel)
 │   ├── BastionTermApplication.kt # 进程级 SessionManager 托管、ProcessLifecycleOwner 锁监听与 HostKey 仲裁
-│   ├── MainActivity.kt          # FragmentActivity 全局入口、AppLockOverlay、异步 DB 状态机与指纹核验
+│   ├── MainActivity.kt          # ComponentActivity 全局入口、AppLockOverlay、异步 DB 状态机与指纹核验
 │   ├── TerminalSessionService.kt# specialUse 前台服务双锁保活
 │   └── KeepAlivePermissionHelper.kt # OEM 省电白名单引导
 ├── core:model/                  # 纯 Kotlin 领域模型层 (零 Android SDK / DI 依赖)
@@ -117,7 +117,7 @@ BastionTerm (13 Modules, Clean Architecture + Hilt 2.60.1)
 │   ├── adaptive/ & TerminalRttHudPill.kt # >=840dp 双栏断点与单行 RTT 状态 HUD / 诊断窗
 │   └── ContrastAndBadges.kt     # WCAG 2.1 AA >= 4.5:1 自适应对比度与 SingleLineBadge
 ├── core:common/                 # 公共基础工具、Dispatcher 限定符与 MonotonicClock
-├── core:database/               # Room 2.8.5 (Schema v1) 与 SQLCipher 4.20.0 持久化层
+├── core:database/               # Room 2.8.5 (Schema v1) 与 SQLCipher 4.22.0 持久化层
 │   ├── AppDatabase.java         # 数据库声明、SQLCipher Raw Key 与自动容灾自愈
 │   ├── entity/ & dao/           # 6 张数据表与严格事务封装
 ├── core:network/                # 全协议 TerminalTransport 通信层 (SSH2 / Mosh / Telnet / Serial / Local)
@@ -144,11 +144,11 @@ BastionTerm (13 Modules, Clean Architecture + Hilt 2.60.1)
 
 | 规范项目 | 版本 / 标准 | 说明 |
 | :--- | :--- | :--- |
-| **JDK 版本** | **Java 25** | AGP 9.5.2 + Kotlin 2.4.21 + KSP 2.3.12 + Gradle 9.9.2，全模块统一 `jvmTarget = "25"` |
-| **构建系统** | **Gradle 9.9.2** | 启用 Configuration Cache 与资源化时间注入 (`@string/app_build_time`) |
+| **JDK 版本** | **Java 25** | AGP 9.5.3 + Kotlin 2.4.21 + KSP 2.3.16 + Gradle 9.9.4，全模块统一 `jvmTarget = "25"` |
+| **构建系统** | **Gradle 9.9.4** | 启用 Configuration Cache 与资源化时间注入 (`@string/app_build_time`) |
 | **Android SDK** | **MinSdk 36 / TargetSdk 36 / CompileSdk 37 (37.1 Minor)** | Android 16+ (API 36+) 运行基线，基于 `android-37.1` 编译 Compose 1.13 |
-| **UI 框架** | **Jetpack Compose BOM 2026.11.01 (Material 3 1.5.0)** | 全量 Material Design 3 语义主题、动态取色、AMOLED 纯黑与 WCAG 对比度护栏 |
-| **密码学底座** | **SQLCipher 4.20.0 + BouncyCastle 1.87 + mwiede JSch 2.28.8** | 军工级全库加密、现代 SSH 协议栈与 Argon2id KDF |
+| **UI 框架** | **Jetpack Compose BOM 2026.12.00 (Material 3 1.5.0)** | 全量 Material Design 3 语义主题、动态取色、AMOLED 纯黑与 WCAG 对比度护栏 |
+| **密码学底座** | **SQLCipher 4.22.0 + BouncyCastle 1.87 + mwiede JSch 2.28.10** | 军工级全库加密、现代 SSH 协议栈与 Argon2id KDF |
 
 ---
 

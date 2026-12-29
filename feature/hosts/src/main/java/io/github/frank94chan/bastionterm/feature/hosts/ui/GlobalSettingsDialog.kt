@@ -80,7 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
-import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.rememberBiometricAuthenticator
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
 import io.github.frank94chan.bastionterm.core.designsystem.theme.TerminalColorSchemes
 import io.github.frank94chan.bastionterm.core.model.AntiIdleMode
@@ -105,7 +105,7 @@ fun GlobalSettingsDialog(
 ) {
     val settings by viewModel.settingsFlow.collectAsState()
     val availableFonts by viewModel.availableFonts.collectAsState()
-    val biometricGateway = LocalBiometricPromptGateway.current
+    val biometricAuthenticator = rememberBiometricAuthenticator()
     val dialogContext = LocalContext.current
 
     var font by remember(settings.defaultFont) { mutableStateOf(settings.defaultFont) }
@@ -1089,8 +1089,8 @@ fun GlobalSettingsDialog(
                                     checked = biometricLockEnabled,
                                     onCheckedChange = { enable ->
                                         if (!enable) {
-                                            if (biometricLockEnabled && biometricGateway?.canAuthenticate() == true) {
-                                                biometricGateway.authenticate(
+                                            if (biometricLockEnabled && biometricAuthenticator.canAuthenticate()) {
+                                                biometricAuthenticator.authenticate(
                                                     title = "关闭应用锁",
                                                     subtitle = "关闭生物识别/设备凭据应用锁需要验证您的身份",
                                                     onSuccess = {
@@ -1106,8 +1106,7 @@ fun GlobalSettingsDialog(
                                                 triggerSave()
                                             }
                                         } else {
-                                            val canAuth = biometricGateway?.canAuthenticate()
-                                                ?: viewModel.canUseBiometricOrDeviceCredential()
+                                            val canAuth = biometricAuthenticator.canAuthenticate()
                                             if (canAuth) {
                                                 biometricLockEnabled = true
                                                 triggerSave()
@@ -1183,8 +1182,8 @@ fun GlobalSettingsDialog(
                                 checked = biometricProtectSecrets,
                                 onCheckedChange = { enable ->
                                     if (!enable) {
-                                        if (biometricProtectSecrets && biometricGateway?.canAuthenticate() == true) {
-                                            biometricGateway.authenticate(
+                                        if (biometricProtectSecrets && biometricAuthenticator.canAuthenticate()) {
+                                            biometricAuthenticator.authenticate(
                                                 title = "关闭敏感信息二次验证",
                                                 subtitle = "关闭明文凭据与备份导出二次验证需要验证身份",
                                                 onSuccess = {
@@ -1200,8 +1199,7 @@ fun GlobalSettingsDialog(
                                             triggerSave()
                                         }
                                     } else {
-                                        val canAuth = biometricGateway?.canAuthenticate()
-                                            ?: viewModel.canUseBiometricOrDeviceCredential()
+                                        val canAuth = biometricAuthenticator.canAuthenticate()
                                         if (canAuth) {
                                             biometricProtectSecrets = true
                                             triggerSave()

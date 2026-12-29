@@ -42,7 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.rememberBiometricAuthenticator
 
 /**
  * 全屏应用隐私锁屏遮罩：
@@ -57,15 +57,14 @@ fun AppLockOverlay(
     onAuthError: (String) -> Unit,
     onDisableLockWhenHardwareRemoved: () -> Unit
 ) {
-    val biometricGateway = LocalBiometricPromptGateway.current
+    val biometricAuthenticator = rememberBiometricAuthenticator()
     val context = LocalContext.current
     var hasAutoPrompted by remember(uiState.isLocked) { mutableStateOf(false) }
 
     val triggerPrompt: () -> Unit = {
         onRefreshAvailability()
-        val gateway = biometricGateway
-        if (gateway != null && gateway.canAuthenticate()) {
-            gateway.authenticate(
+        if (biometricAuthenticator.canAuthenticate()) {
+            biometricAuthenticator.authenticate(
                 title = "解锁 BastionTerm",
                 subtitle = "请验证生物识别或设备锁屏凭据以继续访问",
                 description = "已保护所有主机凭据、私钥及活跃 SSH 会话",

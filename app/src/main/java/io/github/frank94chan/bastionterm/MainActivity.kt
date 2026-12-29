@@ -67,17 +67,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.fragment.app.FragmentActivity
 import io.github.frank94chan.bastionterm.core.designsystem.adaptive.rememberAppWidthSizeClass
 import io.github.frank94chan.bastionterm.core.designsystem.adaptive.shouldEnableDualPane
 import io.github.frank94chan.bastionterm.core.designsystem.adaptive.shouldLockPortraitOrientation
 import io.github.frank94chan.bastionterm.core.designsystem.components.SingleLineBadge
 import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
-import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
 import io.github.frank94chan.bastionterm.core.designsystem.security.LocalIsAppLocked
 import io.github.frank94chan.bastionterm.core.designsystem.security.LocalSecureScreenProtection
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
@@ -90,14 +89,13 @@ import io.github.frank94chan.bastionterm.display.DisplayRefreshRateController
 import io.github.frank94chan.bastionterm.feature.hosts.ui.HostListScreen
 import io.github.frank94chan.bastionterm.feature.terminal.ui.ExtraKeysCustomizationSheet
 import io.github.frank94chan.bastionterm.feature.terminal.ui.TerminalScreen
-import io.github.frank94chan.bastionterm.security.FragmentActivityBiometricGateway
 import io.github.frank94chan.bastionterm.ui.lock.AppLockOverlay
 import io.github.frank94chan.bastionterm.ui.lock.AppLockViewModel
 import io.github.frank94chan.bastionterm.ui.theme.BastionTermTheme
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
-class MainActivity : FragmentActivity() {
+class MainActivity : ComponentActivity() {
 
     private val mainViewModel: MainViewModel by viewModels()
     private val appLockViewModel: AppLockViewModel by viewModels()
@@ -161,10 +159,6 @@ class MainActivity : FragmentActivity() {
                 )
             }
 
-            val biometricGateway = remember(this@MainActivity) {
-                FragmentActivityBiometricGateway(this@MainActivity)
-            }
-
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (currentSettings.themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -195,7 +189,6 @@ class MainActivity : FragmentActivity() {
             }
 
             CompositionLocalProvider(
-                LocalBiometricPromptGateway provides biometricGateway,
                 LocalIsAppLocked provides appLockState.isLocked,
                 LocalSecureScreenProtection provides effectiveSecureScreen
             ) {

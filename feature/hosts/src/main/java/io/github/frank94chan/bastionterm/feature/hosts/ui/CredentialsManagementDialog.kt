@@ -85,7 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import io.github.frank94chan.bastionterm.core.designsystem.security.ApplySecureDialogWindowPolicy
-import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.rememberBiometricAuthenticator
 import io.github.frank94chan.bastionterm.core.designsystem.security.LocalIsAppLocked
 import io.github.frank94chan.bastionterm.core.designsystem.security.copySensitiveTextToClipboard
 import io.github.frank94chan.bastionterm.core.designsystem.theme.LocalSshColors
@@ -104,7 +104,7 @@ fun CredentialsManagementDialog(
     viewModel: CredentialsManagementViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
-    val biometricGateway = LocalBiometricPromptGateway.current
+    val biometricAuthenticator = rememberBiometricAuthenticator()
     val identities by viewModel.identities.collectAsState()
     val keyPairs by viewModel.keyPairs.collectAsState()
     val hosts by viewModel.hosts.collectAsState()
@@ -325,8 +325,8 @@ fun CredentialsManagementDialog(
                                                         onClick = {
                                                             if (isPasswordVisible) {
                                                                 viewModel.setIdentityPasswordVisible(identity.id, false)
-                                                            } else if (biometricProtectSecrets && biometricGateway?.canAuthenticate() == true) {
-                                                                biometricGateway.authenticate(
+                                                            } else if (biometricProtectSecrets && biometricAuthenticator.canAuthenticate()) {
+                                                                biometricAuthenticator.authenticate(
                                                                     title = "查看凭据密码",
                                                                     subtitle = "查看已保存的明文密码需要验证身份",
                                                                     onSuccess = { viewModel.setIdentityPasswordVisible(identity.id, true) },
@@ -664,8 +664,8 @@ fun CredentialsManagementDialog(
                             onClick = {
                                 if (isPrivateRevealed) {
                                     viewModel.setPrivateKeyVisible(kp.id, false)
-                                } else if (biometricProtectSecrets && biometricGateway?.canAuthenticate() == true) {
-                                    biometricGateway.authenticate(
+                                } else if (biometricProtectSecrets && biometricAuthenticator.canAuthenticate()) {
+                                    biometricAuthenticator.authenticate(
                                         title = "查看私钥明文",
                                         subtitle = "查看或导出此私钥全文需验证您的身份",
                                         onSuccess = { viewModel.setPrivateKeyVisible(kp.id, true) },
@@ -1047,11 +1047,11 @@ fun EditIdentityDialog(
                         visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             val editCtx = LocalContext.current
-                            val editBio = LocalBiometricPromptGateway.current
+                            val editBio = rememberBiometricAuthenticator()
                             IconButton(onClick = {
                                 if (isPasswordVisible) {
                                     isPasswordVisible = false
-                                } else if (biometricProtectSecrets && plainPassword.isNotEmpty() && editBio?.canAuthenticate() == true) {
+                                } else if (biometricProtectSecrets && plainPassword.isNotEmpty() && editBio.canAuthenticate()) {
                                     editBio.authenticate(
                                         title = "查看凭据密码",
                                         subtitle = "查看已保存的明文密码需要验证身份",

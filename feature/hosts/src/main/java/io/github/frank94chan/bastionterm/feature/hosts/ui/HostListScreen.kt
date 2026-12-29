@@ -25,7 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import io.github.frank94chan.bastionterm.core.designsystem.security.LocalBiometricPromptGateway
+import io.github.frank94chan.bastionterm.core.designsystem.security.rememberBiometricAuthenticator
 import io.github.frank94chan.bastionterm.core.domain.model.ConnectionResolution
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -166,7 +166,7 @@ fun HostListScreen(
     viewModel: HostListViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
-    val biometricGateway = LocalBiometricPromptGateway.current
+    val biometricAuthenticator = rememberBiometricAuthenticator()
     val overview by viewModel.overview.collectAsState()
     val currentSettings by viewModel.settings.collectAsState()
     val highlightRules by viewModel.highlightRules.collectAsState()
@@ -248,8 +248,8 @@ fun HostListScreen(
     }
 
     fun launchProtectedExport() {
-        if (currentSettings.biometricProtectSecrets && biometricGateway?.canAuthenticate() == true) {
-            biometricGateway.authenticate(
+        if (currentSettings.biometricProtectSecrets && biometricAuthenticator.canAuthenticate()) {
+            biometricAuthenticator.authenticate(
                 title = "导出加密资产备份",
                 subtitle = "导出 .btvault 加密备份包需要验证您的身份",
                 onSuccess = { showExportDialog = true },
