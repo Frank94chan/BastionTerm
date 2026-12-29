@@ -123,5 +123,8 @@ desktop.ini
 !.github/*.md
 !.github/**/*.md
 
+# Local Requirements & Detailed Design Docs (Never tracked by Git)
+docs/
+
 # AI Codebase Review Export Artifacts
 AI_CODEBASE_REVIEW_EXPORT.*

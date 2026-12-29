@@ -1,42 +1,58 @@
 # AGENTS.md - 开发流程 SOP 规范
 
-> **核心原则**：**Commit Before Build（提交即定型，构建即印鉴）**。所有交付产物必须可精确追溯至干净的 Git Commit，严禁将带 `(dirty)` 标识的安装包用于提测或发布。
+> **核心原则**：**先澄清与设计再编码（Design Before Code）**；**提交即定型，构建即印鉴（Commit Before Build）**。默认需求不明确，必须经需求文档与详细设计审阅确认后再实现；仅在用户明确声明版本号变更时于 Clean Commit 后直接编译 Release APK，其余时候仅完成测试验证、全量导出与 Git 提交，严禁静默编译 APK 或将带 `(dirty)` 标识的安装包用于交付。
 
-## 1. 双轨构建模式
+## 1. 研发前置门禁与双流模式
 
-- **日常速调 (Dev Loop)**：允许带未提交修改编译，产物显示 `xxxxxxx (dirty)` 且 `versionCode` 自动 `+1`（未启用 `overrideVersionName` 时 patch 位同步 `+0.0.1`）。
-- **提测/发版 (Release Loop)**：**必须先 Clean Commit**，保证 `GIT_DIRTY=false` 与纯净 Commit Hash。
+### 1.1 需求澄清与双文档门禁（默认不明确原则）
+- **默认假设**：AI Agent 必须默认用户初始提出的需求描述存在细节缺失、边界未定或潜在冲突，严禁跳过需求分析直接修改业务代码。
+- **标准前置流程**：
+  1. **需求分析与澄清提问**：结合代码库现状充分分析模糊点、边界条件及与现有规范的冲突，主动向用户提问澄清。
+  2. **需求文档确认**：在 `docs/requirements/YYYY-MM-DD-<topic>.md` 生成结构化需求文档，交由用户确认。
+  3. **详细设计文档与矛盾审阅**：基于已确认的需求文档，在 `docs/design/YYYY-MM-DD-<topic>.md` 编写详细设计；设计过程中必须充分审阅需求内容中的矛盾、遗漏边界与不确定点并再次向用户提问澄清，待定稿确认后再开始编码。
+  4. **编码门禁与豁免**：需求与设计双文档未定稿确认前严禁修改实现代码；仅当用户在对话中**明确指令跳过文档流程**时，方可豁免。
+- **本地留存与隔离**：`docs/`（含 `docs/requirements/`、`docs/design/`）仅作为本地持久工程文档留存，由 `.gitignore` 整目录忽略（**不被 Git 追踪**），并在 `scripts/export_codebase_for_ai.ps1` 中排除出 `AI_CODEBASE_REVIEW_EXPORT.md`。
+
+### 1.2 双流收尾模式
+- **日常验证流（未声明版本号变更 —— 默认）**：完成实现、测试验证、清理临时文件、更新全量导出并 `git commit` 后即收尾结束，**跳过所有 APK 编译（`assembleDebug` / `assembleRelease`）与 `adb install`**。仅当用户在对话中显式点名要求手动编译 Debug 包调试时，才允许作为受控例外执行 `./gradlew assembleDebug`。
+- **版本发布流（明确声明版本号变更）**：由 AI 按用户声明在导出与提交前同步更新 `version.properties`，完成测试、全量导出与 Clean Git Commit（保证 `GIT_DIRTY=false`）后，**直接执行 `./gradlew assembleRelease` 编译 Release APK（跳过 Debug APK）** 并输出产物路径，不自动执行 `adb install`。
 
 ## 2. 标准开发流程 (SOP)
 
-1. **编码与本地检查**：完成改动后，必须先通过单测与 Lint 检查，严禁带编译或测试错误提交：
-   ```bash
-   ./gradlew clean test --warning-mode all
-   ./gradlew lintDebug --continue
-   ```
+0. **需求澄清与双文档定稿**：按第 1.1 节完成需求分析提问、需求文档确认及详细设计审阅定稿（用户显式豁免除外）。
+1. **编码与本地检查**：
+   - 涉及源码、资源或 Gradle/构建配置变更时，必须先通过单测与 Lint 检查，严禁带编译或测试错误提交：
+     ```bash
+     ./gradlew clean test --warning-mode all
+     ./gradlew lintDebug --continue
+     ```
+   - 仅涉及纯流程文档、`.gitignore` 或导出脚本改动（无源码与构建配置变化）时，可跳过耗时 Gradle 全量测试与 Lint，执行对应脚本与规则校验（必要时可按需强跑）。
+   - 若本次用户声明了版本号变更，在执行导出与提交前由 AI 按声明同步更新 `version.properties`。
 2. **清理临时文件与更新导出**：
-   - 删除所有 `*patch*.md`、过渡草稿等临时文件（根目录仅保留持久文档 `README.md`、`USER_MANUAL.md`、`THIRD_PARTY_NOTICES.md`、`Project_Development_Plan.md`、`AGENTS.md`、`AI_CODEBASE_REVIEW_EXPORT.md` 与 `LICENSE`）。
-   - 代码或配置变更验证通过后，更新全量导出文件：
+   - 删除所有 `*patch*.md`、过渡草稿等临时文件（根目录仅保留持久文档 `README.md`、`USER_MANUAL.md`、`THIRD_PARTY_NOTICES.md`、`Project_Development_Plan.md`、`AGENTS.md`、`AI_CODEBASE_REVIEW_EXPORT.md` 与 `LICENSE`；**本地 `docs/` 目录严禁当作临时文件清理**）。
+   - 变更验证通过后，更新全量导出文件：
      ```powershell
      powershell -ExecutionPolicy Bypass -File scripts/export_codebase_for_ai.ps1
      ```
-3. **Git 提交（构建前置步骤）**：核对工作区并提交，确保 `git status --porcelain` 输出为空：
+3. **Git 提交（构建前置步骤）**：核对工作区并提交，确保 `git status --porcelain` 输出为空（`docs/` 已被 `.gitignore` 忽略，不计入脏工作区）：
    ```bash
    git status --short && git add . && git commit -m "<type>(<scope>): <subject>"
    ```
-4. **编译打包（自动注入版本元数据）**：构建时自动注入 `GIT_COMMIT`、`GIT_COMMIT_SHORT`、`GIT_DIRTY` 与 `BUILD_TIME`：
-   - Debug：`./gradlew assembleDebug`（跳过单测可加 `-x test`）
-   - Release：`./gradlew assembleRelease`（按 ABI 拆包加 `-PsplitAbi=true`；本地未签名验证加 `-PallowUnsignedRelease=true`）
-5. **安装与版本对齐验证**：
+4. **条件式编译打包（仅声明版本号变更时执行）**：
+   - **未声明版本号变更**：到此流程结束，禁止自动编译任何 APK。
+   - **已声明版本号变更**：构建时自动注入 `GIT_COMMIT`、`GIT_COMMIT_SHORT`、`GIT_DIRTY` 与 `BUILD_TIME`，在 Clean Commit 后**直接编译 Release APK（跳过 Debug APK）** 并输出产物路径：
+     - Release：`./gradlew assembleRelease`（按 ABI 拆包加 `-PsplitAbi=true`；本地无签名配置仅验证时加 `-PallowUnsignedRelease=true`）
+     - 产物位置：`app/build/outputs/apk/release/`
+5. **可选手动安装与版本对齐验证**：仅按需手动安装 Release APK 进行真机核验（不自动触发）：
    ```bash
-   adb install -r app/build/outputs/apk/debug/app-debug.apk && adb shell am start -n io.github.frank94chan.bastionterm/.MainActivity
+   adb install -r app/build/outputs/apk/release/app-release.apk && adb shell am start -n io.github.frank94chan.bastionterm/.MainActivity
    ```
-   在 App 主页右上角菜单「关于软件与版本」核对 Commit Hash 与构建时间。
+   在 App 主页右上角菜单「关于软件与版本」核对版本号、Commit Hash 与构建时间。
 6. **打标归档（发版）**：`git tag -a vX.Y.Z -m "<message>" && git push origin main --tags`
 
 ## 3. 版本号控制 (`version.properties`)
 
-- **版本号手动、Build 号自动（当前配置）**：在 `version.properties` 中设置 `overrideVersionName` 手动管理 `versionName`（发版时手动更新），同时保持 `overrideVersionCode` 注释，由 `computeAppVersion()` 基于 `baseVersionCode` 与 Git 提交数/工作区状态自动递增 `versionCode`。
+- **版本号手动、Build 号自动（当前配置）**：在 `version.properties` 中设置 `overrideVersionName` 手动管理 `versionName`（声明升版时更新），同时保持 `overrideVersionCode` 注释，由 `computeAppVersion()` 基于 `baseVersionCode` 与 Git 提交数/工作区状态自动递增 `versionCode`。
 - **全自动递增**：注释掉 `overrideVersionName` 后，基于 `baseVersionName` 与 `baseCommit`，存在提交累积或未提交改动时，patch 位与 `versionCode` 均自动 `+1`。
 - **全手动锁定**：同时通过 `version.properties`（`overrideVersionCode`）、环境变量（`APP_VERSION_NAME` / `APP_VERSION_CODE`）或 Gradle 参数（`-PversionName=x.y.z -PversionCode=n`）覆写。
 
@@ -48,8 +64,10 @@
 
 ## 5. AI Agent 流程纪律
 
-- 完成修改并验证通过后，必须按「清理临时文件 -> 更新 `AI_CODEBASE_REVIEW_EXPORT.md` -> `git commit` -> 构建打包」顺序执行或引导操作。
-- 绝不在测试未通过的情况下生成版本或交付产物。
+- **先问清再设计、双确认再编码**：默认用户需求不明确，必须严格执行「分析并提问澄清 -> 需求文档确认 -> 详细设计文档并审阅矛盾提问 -> 定稿后编码」流程（除非用户明确指示豁免）。
+- **禁止静默编译 APK**：未声明版本号变更时，仅完成测试/验证、清理、更新 `AI_CODEBASE_REVIEW_EXPORT.md` 与 `git commit`，不得自动触发 APK 编译；仅当用户明确声明版本号变更时，在导出与 Clean Commit 后**直接编译 Release APK（跳过 Debug APK）** 并输出产物路径（仅在用户显式点名要求时才手动执行 `./gradlew assembleDebug`）。
+- **标准闭环顺序**：完成修改并验证通过后，必须按「（若改版本号则先更新 `version.properties`）-> 测试/验证 -> 清理临时文件 -> 更新 `AI_CODEBASE_REVIEW_EXPORT.md` -> `git commit` ->（仅版本变更时）编译 Release APK」顺序执行或引导操作。
+- 绝不在测试或 Lint 未通过的情况下提交或生成交付产物。
 
 ## 6. 多模块架构与安全红线
 
